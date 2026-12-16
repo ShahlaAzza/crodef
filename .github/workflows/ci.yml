@@ -88,6 +88,10 @@ jobs:
           if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\lib\winfsp-x64.lib')) {
             throw 'WinFsp Developer SDK (winfsp-x64.lib) was not installed'
           }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll')) {
+            throw 'WinFsp runtime DLL (winfsp-x64.dll) was not installed'
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value 'C:\Program Files (x86)\WinFsp\bin'
 
       - name: Install Rust toolchain (MSVC)
         uses: dtolnay/rust-toolchain@stable
