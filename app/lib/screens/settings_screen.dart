@@ -191,7 +191,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 title: const Text('Start with Windows'),
                 subtitle: Text(
                   bg.enabled
-                      ? 'Enabled — Crodef starts automatically when you sign in'
+                      ? 'Enabled — starts minimized in the tray with host sharing active on sign-in'
                       : 'Disabled — launch Crodef manually',
                 ),
                 value: bg.enabled,
@@ -537,6 +537,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ],
               ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos '
+              '(https://github.com/winfsp/winfsp)',
+              style: theme.textTheme.bodySmall,
             ),
           ],
         ),

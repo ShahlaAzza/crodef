@@ -7,7 +7,7 @@ import 'package:window_manager/window_manager.dart';
 
 /// Abstraction over desktop window & system tray plugins for testability.
 abstract class DesktopTrayAdapter {
-  Future<void> initWindow({required String title});
+  Future<void> initWindow({required String title, bool startHidden = false});
   Future<void> showWindow();
   Future<void> hideWindow();
   Future<void> destroyWindow();
@@ -27,7 +27,10 @@ class PluginDesktopTrayAdapter implements DesktopTrayAdapter {
   const PluginDesktopTrayAdapter();
 
   @override
-  Future<void> initWindow({required String title}) async {
+  Future<void> initWindow({
+    required String title,
+    bool startHidden = false,
+  }) async {
     await windowManager.ensureInitialized();
     const options = WindowOptions(
       size: Size(1080, 720),
@@ -38,8 +41,12 @@ class PluginDesktopTrayAdapter implements DesktopTrayAdapter {
     await windowManager.waitUntilReadyToShow(options, () async {
       await windowManager.setTitle(title);
       await windowManager.setPreventClose(true);
-      await windowManager.show();
-      await windowManager.focus();
+      if (startHidden) {
+        await windowManager.hide();
+      } else {
+        await windowManager.show();
+        await windowManager.focus();
+      }
     });
   }
 
@@ -127,6 +134,7 @@ class TrayService with TrayListener, WindowListener {
     int connectedCount = 0,
     String mountRootLabel = '~/Crodef',
     bool isWindows = false,
+    bool startHidden = false,
   }) async {
     if (_initialized) return;
     _hostRunning = hostRunning;
@@ -134,7 +142,7 @@ class TrayService with TrayListener, WindowListener {
     _mountRootLabel = mountRootLabel;
 
     try {
-      await _adapter.initWindow(title: 'Crodef');
+      await _adapter.initWindow(title: 'Crodef', startHidden: startHidden);
       _adapter.addListeners(this, this);
       final asset = isWindows ? windowsTrayIconAsset : linuxTrayIconAsset;
       await _adapter.setTrayIcon(asset);

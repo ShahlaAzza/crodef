@@ -655,8 +655,12 @@ class FakeDesktopTrayAdapter implements DesktopTrayAdapter {
   Menu? lastMenu;
 
   @override
-  Future<void> initWindow({required String title}) async {
+  Future<void> initWindow({
+    required String title,
+    bool startHidden = false,
+  }) async {
     windowInitialized = true;
+    windowVisible = !startHidden;
   }
 
   @override

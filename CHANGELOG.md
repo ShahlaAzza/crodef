@@ -1,0 +1,32 @@
+# Changelog
+
+All notable changes to Crodef are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [v0.1.2] - 2026-12-16
+
+### Added
+- **Windows `.exe` Installer (`crodef-v0.1.2-windows-x64-setup.exe`):** Inno Setup 6 installer bundling `crodef.exe`, `crodef_ffi.dll`, `crodef-cli.exe` (added to `PATH`), optional unmodified WinFsp 2.1+ runtime MSI, Private-network firewall rule for TCP `22440`, and tray background startup on sign-in (`--background`).
+- **Windows Single-Instance & Background Tray Startup:** Named Win32 mutex restores the existing window when re-launched normally, while `--background` / `--minimized` starts hidden in the system tray with Host Sharing and auto-mount active.
+- **Repository & Community Files:** Added `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_NOTICES.md`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md`, and GitHub issue/PR templates.
+
+### Fixed
+- **Linux `.deb` Application Icon & Window Matching:** Renamed desktop entry to `dev.crodef.app.desktop` (`StartupWMClass=dev.crodef.app`, `Icon=dev.crodef.app`), installed exact-size `hicolor` PNG icons (`16x16` through `256x256`) plus `/usr/share/pixmaps`, added GTK window icon loading in the Linux runner, and ran `gtk-update-icon-cache` in `postinst`/`postrm`.
+
+### Changed
+- **Direct Downloads Presentation:** Streamlined `README.md` and GitHub Release Direct Downloads to `.deb`, `.exe`, and `.apk` (portable `.tar.gz`/`.zip` bundles and `SHA256SUMS.txt` remain available under Release Assets).
+
+## [v0.1.1] - 2026-12-16
+
+### Added
+- **Linux `.deb` Package & `systemd` User Service:** `crodef-cli` + `crodef.service` with `SIGHUP` hot-reload (`ExecReload`), `loginctl enable-linger` pre-login boot startup, and Settings toggle.
+- **Active Sessions & Disconnect:** Live tracking of authenticated incoming peer sessions (`device_id`, `device_name`, `remote_addr`, bytes read/written) and one-click disconnect in Settings.
+- **Desktop Auto-Mount & In-App Remote Browser:** Persisted per-device auto-mount toggle on Linux/Windows and `RemoteBrowserScreen` with breadcrumbs, download, and external open.
+- **Windows Sign-In Startup & Android Quick Tile:** `HKCU\...\Run` startup toggle in Settings and `CrodefQuickTileService` for 1-tap host sharing on Android.
+- **Unified Icon & Versioned Release Assets:** Unified cross-OS icons and version-prefixed release assets (`crodef-vX.Y.Z-*`).
+
+## [v0.1.0] - 2026-12-16
+
+### Added
+- Initial release of Crodef 3-OS LAN-only peer-to-peer filesystem for **Linux** (FUSE3), **Windows** (WinFsp), and **Android** (`CrodefDocumentsProvider` + SAF/POSIX host service) powered by pure-Rust SSH2/SFTP v3, Ed25519 identity pinning, mDNS discovery, and QR / 6-digit SAS pairing.

@@ -107,10 +107,10 @@ Crodef's Linux core compiles **without** `libfuse3-dev`, `libssl-dev`, or `pkg-c
 ```powershell
 cd core
 cargo test --workspace
-cargo build -p crodef-win-winfsp -p crodef-ffi --release
+cargo build -p crodef-win-winfsp -p crodef-ffi -p crodef-cli --release
 ```
 
-Outputs `core\target\release\crodef_ffi.dll`.
+Outputs `core\target\release\crodef_ffi.dll` and `core\target\release\crodef-cli.exe`.
 
 ### 2.4 Flutter Windows Desktop
 
@@ -128,7 +128,16 @@ Outputs `core\target\release\crodef_ffi.dll`.
    flutter test
    flutter build windows --release
    ```
-   Copy `core\target\release\crodef_ffi.dll` next to `app\build\windows\x64\runner\Release\crodef.exe` (handled by CMake/CI packaging).
+   Copy `core\target\release\crodef_ffi.dll` and `core\target\release\crodef-cli.exe` next to `app\build\windows\x64\runner\Release\crodef.exe` (handled by CI packaging).
+4. Optional: build the standalone Windows `.exe` installer using **Inno Setup 6**:
+   ```powershell
+   .\packaging\windows\build-installer.ps1 `
+     -BundleDir app\build\windows\x64\runner\Release `
+     -OutputDir app\dist `
+     -BaseFilename crodef-v0.1.2-windows-x64-setup `
+     -Version 0.1.2
+   ```
+   Pass `-WinFspMsi <path-to-winfsp.msi>` to bundle the unmodified WinFsp 2.1+ installer.
 
 > [!TIP]
 > Ensure the active Windows network profile is set to **Private** when testing LAN discovery and pairing; Crodef's inbound firewall rule permits TCP `22440` and `22441` strictly on the `Private` profile.

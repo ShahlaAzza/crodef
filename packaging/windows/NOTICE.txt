@@ -1,0 +1,35 @@
+Crodef — Windows Installer Notices & Setup Overview
+=====================================================
+
+Crodef is licensed under either of:
+  - MIT License (LICENSE-MIT)
+  - Apache License, Version 2.0 (LICENSE-APACHE)
+at your option.
+
+What This Installer Configures
+------------------------------
+1. Installs the Crodef desktop GUI (crodef.exe), FFI core (crodef_ffi.dll),
+   and headless CLI/daemon (crodef-cli.exe) into Program Files.
+2. Optionally adds the install folder to the system PATH so `crodef` and
+   `crodef-cli` can be run from any terminal.
+3. Optionally installs the unmodified official WinFsp 2.1+ runtime MSI
+   (if WinFsp is not already installed), enabling native Windows Explorer
+   UNC mounts at \\crodef\<DeviceName>.
+4. Optionally adds a Windows Firewall rule allowing inbound TCP port 22440
+   strictly on the Private network profile (never Public).
+5. Optionally registers Crodef to start minimized in the system tray when
+   you sign in to Windows (`crodef.exe --background`), with Host Sharing and
+   auto-mount active. You can toggle this anytime without administrator
+   prompts under Settings -> Host Sharing & Service -> Start with Windows.
+
+Third-Party Notice (WinFsp)
+---------------------------
+This installer may distribute and install the unmodified official binary
+release of WinFsp under the WinFsp GPLv3 FLOSS Exception:
+
+  WinFsp - Windows File System Proxy, Copyright (C) Bill Zissimopoulos
+  https://github.com/winfsp/winfsp
+
+WinFsp is licensed under the GNU General Public License v3 (GPLv3) with the
+FLOSS Exception. See THIRD_PARTY_NOTICES.md in the installation directory
+for full attribution details.

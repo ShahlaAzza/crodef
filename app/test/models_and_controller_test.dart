@@ -302,7 +302,7 @@ void main() {
         '/t',
         'REG_SZ',
         '/d',
-        r'"C:\Program Files\Crodef\crodef.exe"',
+        r'"C:\Program Files\Crodef\crodef.exe" --background',
         '/f',
       ]);
       expect(winCmds[3].$2, [
@@ -342,6 +342,40 @@ void main() {
       expect(quitCalled, isTrue);
       expect(adapter.trayDestroyed, isTrue);
       expect(adapter.windowDestroyed, isTrue);
+    });
+
+    test('TrayService and CrodefController support hidden background startup', () async {
+      final trayAdapter = FakeDesktopTrayAdapter();
+      final trayOnly = TrayService(adapter: trayAdapter);
+      await trayOnly.initialize(startHidden: true);
+      expect(trayAdapter.windowInitialized, isTrue);
+      expect(trayAdapter.windowVisible, isFalse);
+
+      await trayOnly.showWindow();
+      expect(trayAdapter.windowVisible, isTrue);
+
+      final bgAdapter = FakeDesktopTrayAdapter();
+      final bgTray = TrayService(adapter: bgAdapter);
+      final backend = FakeCrodefBackend(
+        initialState: FakeCrodefBackend.defaultState().copyWith(
+          hostRunning: false,
+        ),
+      );
+      final platform = FakePlatformBridge(
+        simulatedPlatform: CrodefPlatform.windows,
+      );
+      final controller = CrodefController(
+        backend: backend,
+        platform: platform,
+        trayService: bgTray,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize(startPolling: false, startHidden: true);
+      expect(bgAdapter.windowInitialized, isTrue);
+      expect(bgAdapter.windowVisible, isFalse);
+      expect(controller.state?.hostRunning, isTrue);
+      expect(backend.startHostCalls, 1);
     });
 
     test('CrodefController coordinates host, shares, mounts, and revocation', () async {

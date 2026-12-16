@@ -89,6 +89,7 @@ class CrodefController extends ChangeNotifier {
   Future<void> initialize({
     CrodefInitConfig config = const CrodefInitConfig(),
     bool startPolling = true,
+    bool startHidden = false,
   }) async {
     _loading = true;
     _errorMessage = null;
@@ -126,7 +127,17 @@ class CrodefController extends ChangeNotifier {
         if (envRes.isOk) _desktopEnv = envRes.dataOrNull;
         _backgroundServiceStatus =
             await platform.getBackgroundServiceStatus();
-        await _initTray();
+        await _initTray(startHidden: startHidden);
+        if (startHidden &&
+            _state != null &&
+            !_state!.hostRunning &&
+            !(platform.platform == CrodefPlatform.linux &&
+                _backgroundServiceStatus.active)) {
+          final startRes = await backend.startHost();
+          if (startRes.isOk) {
+            await refreshState(silent: true);
+          }
+        }
         await _autoMountEligibleDevices();
       }
 
@@ -144,7 +155,7 @@ class CrodefController extends ChangeNotifier {
     }
   }
 
-  Future<void> _initTray() async {
+  Future<void> _initTray({bool startHidden = false}) async {
     final tray = trayService;
     if (tray == null) return;
     tray.onToggleHost = toggleHostSharing;
@@ -157,6 +168,7 @@ class CrodefController extends ChangeNotifier {
       connectedCount: _onlineTrustedCount(),
       mountRootLabel: platform.mountRoot,
       isWindows: platform.platform == CrodefPlatform.windows || Platform.isWindows,
+      startHidden: startHidden,
     );
   }
 

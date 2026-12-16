@@ -16,6 +16,32 @@ static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
 }
 
+// Applies the application icon from the icon theme or bundled Flutter assets.
+static void apply_window_icon(GtkWindow* window) {
+  gtk_window_set_default_icon_name(APPLICATION_ID);
+  gtk_window_set_icon_name(window, APPLICATION_ID);
+
+  g_autofree gchar* exe_path = g_file_read_link("/proc/self/exe", nullptr);
+  if (exe_path != nullptr) {
+    g_autofree gchar* exe_dir = g_path_get_dirname(exe_path);
+    g_autofree gchar* bundled_icon = g_build_filename(
+        exe_dir, "data", "flutter_assets", "assets", "icons",
+        "crodef_tray.png", nullptr);
+    if (g_file_test(bundled_icon, G_FILE_TEST_IS_REGULAR) &&
+        gtk_window_set_icon_from_file(window, bundled_icon, nullptr)) {
+      return;
+    }
+  }
+
+  const gchar* installed_icon =
+      "/usr/share/icons/hicolor/256x256/apps/" APPLICATION_ID ".png";
+  if (g_file_test(installed_icon, G_FILE_TEST_IS_REGULAR)) {
+    if (!gtk_window_set_icon_from_file(window, installed_icon, nullptr)) {
+      // Best-effort fallback; icon theme lookup remains active.
+    }
+  }
+}
+
 // Implements GApplication::activate.
 static void my_application_activate(GApplication* application) {
   MyApplication* self = MY_APPLICATION(application);
@@ -34,6 +60,7 @@ static void my_application_activate(GApplication* application) {
   // gtk_window_set_titlebar(window, GTK_WIDGET(header_bar));
 
   gtk_window_set_title(window, "Crodef");
+  apply_window_icon(window);
 
   g_autoptr(FlDartProject) project = fl_dart_project_new();
   fl_dart_project_set_dart_entrypoint_arguments(
@@ -122,6 +149,7 @@ MyApplication* my_application_new() {
   // corresponding .desktop file. This ensures better integration by allowing
   // the application to be recognized beyond its binary name.
   g_set_prgname(APPLICATION_ID);
+  g_set_application_name("Crodef");
 
   return MY_APPLICATION(g_object_new(my_application_get_type(),
                                      "application-id", APPLICATION_ID, "flags",

@@ -1,0 +1,51 @@
+name: Bug Report
+description: Report a bug on Linux, Windows, Android, or crodef-cli
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting an issue. Please fill in the environment details below so we can reproduce it.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Linux (.deb)
+        - Linux (.tar.gz / source)
+        - Windows (.exe installer)
+        - Windows (.zip / source)
+        - Android (.apk)
+        - crodef-cli
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Crodef Version
+      placeholder: e.g. v0.1.2
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: A clear description of the bug and what you expected to happen.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Open Crodef on ...
+        2. Pair with ...
+        3. Observe ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant Logs or Environment Details
+      description: OS version, WinFsp/FUSE3 status, or console output (avoid sharing private keys).

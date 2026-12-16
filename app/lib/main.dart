@@ -15,9 +15,11 @@ import 'services/platform_bridge.dart';
 import 'services/tray_service.dart';
 import 'state/crodef_controller.dart';
 
-Future<void> main() async {
+Future<void> main([List<String> args = const <String>[]]) async {
   WidgetsFlutterBinding.ensureInitialized();
 
+  final startInBackground =
+      args.contains('--background') || args.contains('--minimized');
   final platform = PlatformBridge.forCurrentPlatform();
   final backend = CrodefFfiBackend.tryOpen() ?? _UnavailableCrodefBackend();
   final tray = platform.supportsTray ? TrayService() : null;
@@ -26,7 +28,7 @@ Future<void> main() async {
     platform: platform,
     trayService: tray,
   );
-  unawaited(controller.initialize());
+  unawaited(controller.initialize(startHidden: startInBackground));
 
   runApp(CrodefApp(controller: controller));
 }

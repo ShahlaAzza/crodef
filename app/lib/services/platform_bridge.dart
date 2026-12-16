@@ -528,7 +528,7 @@ class WindowsPlatformBridge extends PlatformBridge {
             '/t',
             'REG_SZ',
             '/d',
-            '"$executablePath"',
+            '"$executablePath" --background',
             '/f',
           ],
         );

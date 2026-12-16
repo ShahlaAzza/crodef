@@ -65,17 +65,26 @@ jobs:
 
       - name: Install WinFsp MSI and Developer SDK
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
-          $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/winfsp/winfsp/releases?per_page=10' -Headers @{ 'User-Agent' = 'crodef-ci' }
+          $headers = @{
+            'User-Agent' = 'crodef-ci'
+            'Accept' = 'application/vnd.github+json'
+          }
+          if (-not [string]::IsNullOrWhiteSpace($env:GH_TOKEN)) {
+            $headers['Authorization'] = "Bearer $($env:GH_TOKEN)"
+          }
+          $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/winfsp/winfsp/releases?per_page=10' -Headers $headers
           $msiAsset = $null
           foreach ($rel in $releases) {
             $msiAsset = $rel.assets | Where-Object { $_.name -match '^winfsp-2\.1\.\d+\.msi$' } | Select-Object -First 1
             if ($msiAsset) { break }
           }
           if (-not $msiAsset) {
-            $latest = Invoke-RestMethod -Uri 'https://api.github.com/repos/winfsp/winfsp/releases/latest' -Headers @{ 'User-Agent' = 'crodef-ci' }
+            $latest = Invoke-RestMethod -Uri 'https://api.github.com/repos/winfsp/winfsp/releases/latest' -Headers $headers
             $msiAsset = $latest.assets | Where-Object { $_.name -match '^winfsp-.*\.msi$' } | Select-Object -First 1
           }
           if (-not $msiAsset) {
@@ -83,6 +92,8 @@ jobs:
           }
           $msiPath = Join-Path $env:RUNNER_TEMP $msiAsset.name
           Invoke-WebRequest -Uri $msiAsset.browser_download_url -OutFile $msiPath
+          New-Item -ItemType Directory -Force -Path ..\dist-winfsp | Out-Null
+          Copy-Item -Force $msiPath ..\dist-winfsp\winfsp-setup.msi
           $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msiPath, '/qn', '/norestart', 'ADDLOCAL=ALL') -Wait -PassThru
           if ($proc.ExitCode -ne 0) {
             throw "msiexec exited with code $($proc.ExitCode)"
@@ -108,14 +119,23 @@ jobs:
       - name: Run workspace tests
         run: cargo test --workspace
 
-      - name: Build crodef-win-winfsp and crodef-ffi release
-        run: cargo build -p crodef-win-winfsp -p crodef-ffi --release
+      - name: Build crodef-win-winfsp, crodef-ffi, and crodef-cli release
+        run: cargo build -p crodef-win-winfsp -p crodef-ffi -p crodef-cli --release
 
-      - name: Upload Windows FFI artifact
+      - name: Upload Windows FFI and CLI artifacts
         uses: actions/upload-artifact@v4
         with:
           name: crodef-ffi-windows
-          path: core/target/release/crodef_ffi.dll
+          path: |
+            core/target/release/crodef_ffi.dll
+            core/target/release/crodef-cli.exe
+          if-no-files-found: error
+
+      - name: Upload WinFsp MSI for installer bundling
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-winfsp-msi
+          path: dist-winfsp/winfsp-setup.msi
           if-no-files-found: error
 
   rust-android:
@@ -279,11 +299,17 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download Windows FFI library
+      - name: Download Windows FFI and CLI binaries
         uses: actions/download-artifact@v4
         with:
           name: crodef-ffi-windows
           path: core/target/release
+
+      - name: Download WinFsp MSI
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-winfsp-msi
+          path: dist-winfsp
 
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
@@ -294,7 +320,7 @@ jobs:
       - name: Fetch Flutter dependencies
         run: flutter pub get
 
-      - name: Build Windows release bundle
+      - name: Build Windows release bundle and installer (.exe and .zip)
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -311,14 +337,24 @@ jobs:
           "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           flutter build windows --release
           Copy-Item -Force ..\core\target\release\crodef_ffi.dll build\windows\x64\runner\Release\crodef_ffi.dll
+          Copy-Item -Force ..\core\target\release\crodef-cli.exe build\windows\x64\runner\Release\crodef-cli.exe
           New-Item -ItemType Directory -Force -Path dist | Out-Null
           Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "dist\crodef-$tag-windows-x64.zip" -Force
+          $winfspMsi = (Resolve-Path '..\dist-winfsp\winfsp-setup.msi').Path
+          & ..\packaging\windows\build-installer.ps1 `
+            -BundleDir 'build\windows\x64\runner\Release' `
+            -OutputDir 'dist' `
+            -BaseFilename "crodef-$tag-windows-x64-setup" `
+            -Version $tag `
+            -WinFspMsi $winfspMsi
 
-      - name: Upload Windows release bundle
+      - name: Upload Windows release bundle and installer
         uses: actions/upload-artifact@v4
         with:
           name: crodef-windows-release
-          path: app/dist/crodef-${{ env.RELEASE_TAG }}-windows-x64.zip
+          path: |
+            app/dist/crodef-${{ env.RELEASE_TAG }}-windows-x64-setup.exe
+            app/dist/crodef-${{ env.RELEASE_TAG }}-windows-x64.zip
           if-no-files-found: error
 
   flutter-build-android:
@@ -419,6 +455,7 @@ jobs:
           FILES=(
             "crodef-${TAG}-linux-x64.deb"
             "crodef-${TAG}-linux-x64.tar.gz"
+            "crodef-${TAG}-windows-x64-setup.exe"
             "crodef-${TAG}-windows-x64.zip"
             "crodef-${TAG}-android.apk"
           )
@@ -438,25 +475,26 @@ jobs:
           TAG="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           cat > "${NOTES_FILE}" <<'EOF'
-          ## Crodef __TAG__ — 3-OS Direct Downloads
+          ## Crodef __TAG__ — Direct Downloads
 
-          - **Linux (x64, Debian/Ubuntu `.deb` — recommended):** [crodef-__TAG__-linux-x64.deb](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-linux-x64.deb)
-          - **Linux (x64, portable `.tar.gz`):** [crodef-__TAG__-linux-x64.tar.gz](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-linux-x64.tar.gz)
-          - **Windows (x64):** [crodef-__TAG__-windows-x64.zip](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-windows-x64.zip)
-          - **Android (APK, arm64-v8a & x86_64):** [crodef-__TAG__-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-android.apk)
-          - **Checksums:** [SHA256SUMS.txt](https://github.com/__REPO__/releases/download/__TAG__/SHA256SUMS.txt)
+          - **Linux (x64, `.deb`):** [crodef-__TAG__-linux-x64.deb](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-linux-x64.deb)
+          - **Windows (x64, `.exe`):** [crodef-__TAG__-windows-x64-setup.exe](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-windows-x64-setup.exe)
+          - **Android (`.apk`):** [crodef-__TAG__-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-android.apk)
+
+          Portable archives (`.tar.gz`, `.zip`) and `SHA256SUMS.txt` checksums are attached under **Assets** below.
 
           ### Quick Usage Notes
-          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-__TAG__-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), and enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login). You can toggle background startup anytime under **Settings → Host Sharing & Service**.
-          - **Linux (`.tar.gz`):** Ensure `fuse3` (`fusermount3` and `/dev/fuse`) is installed on your system. Extract `crodef-__TAG__-linux-x64.tar.gz` and run `./crodef/crodef`. Mounts appear at `~/Crodef/<DeviceName>`.
-          - **Windows:** Install [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases) before launching `crodef.exe` from the extracted `crodef-__TAG__-windows-x64.zip` folder. Remote shares integrate at `\\crodef\<DeviceName>`.
-          - **Android:** Install `crodef-__TAG__-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
+          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-__TAG__-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), and enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login). Toggle anytime under **Settings → Host Sharing & Service**.
+          - **Windows (`.exe`):** Run `crodef-__TAG__-windows-x64-setup.exe`. Installs `crodef.exe`, `crodef-cli.exe` on `PATH`, the WinFsp 2.1+ runtime (if missing), a Private-network Windows Firewall rule for TCP `22440`, and tray background startup on sign-in (`Start with Windows` in Settings). Remote shares integrate at `\\crodef\<DeviceName>`.
+          - **Android (`.apk`):** Install `crodef-__TAG__-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
+          - **Portable Archives (Assets):** `.tar.gz` (requires `fuse3` / `fusermount3`, mounts at `~/Crodef/<DeviceName>`) and `.zip` (requires [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases)).
           EOF
           sed -i "s|__TAG__|${TAG}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"
 
           ASSETS=(
             "release-assets/crodef-${TAG}-linux-x64.deb"
             "release-assets/crodef-${TAG}-linux-x64.tar.gz"
+            "release-assets/crodef-${TAG}-windows-x64-setup.exe"
             "release-assets/crodef-${TAG}-windows-x64.zip"
             "release-assets/crodef-${TAG}-android.apk"
             "release-assets/SHA256SUMS.txt"
