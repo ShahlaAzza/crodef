@@ -732,11 +732,12 @@ pub(crate) async fn mount_windows_drive(
             .supports_posix_unlink_rename(true);
 
         let context = CrodefWinFspContext::new(client, tokio_handle, volume_label);
-        let mut host = FileSystemHost::new(volume_params, context).map_err(|err| {
-            CrodefError::Backend(format!(
-                "failed to create WinFsp network host for {kernel_prefix}: {err}"
-            ))
-        })?;
+        let mut host =
+            FileSystemHost::<CrodefWinFspContext>::new(volume_params, context).map_err(|err| {
+                CrodefError::Backend(format!(
+                    "failed to create WinFsp network host for {kernel_prefix}: {err}"
+                ))
+            })?;
 
         if let Some(letter) = drive_letter {
             let drive = format!("{letter}:");

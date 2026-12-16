@@ -420,6 +420,7 @@ impl HostStorageBackend for LocalPosixBackend {
                 )));
             }
 
+            #[cfg_attr(not(unix), allow(unused_mut))]
             let mut builder = fs::DirBuilder::new();
             #[cfg(unix)]
             {

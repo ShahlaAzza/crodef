@@ -74,6 +74,14 @@ set_target_properties(${BINARY_NAME}
 # them to the application.
 include(flutter/generated_plugins.cmake)
 
+# Third-party plugins (e.g. tray_manager using libayatana-appindicator3 on Ubuntu 24.04)
+# inherit APPLY_STANDARD_SETTINGS (-Wall -Werror); suppress deprecation errors on plugins.
+foreach(plugin ${FLUTTER_PLUGIN_LIST})
+  if(TARGET ${plugin}_plugin)
+    target_compile_options(${plugin}_plugin PRIVATE -Wno-deprecated-declarations)
+  endif()
+endforeach()
+
 
 # === Installation ===
 # By default, "installing" just makes a relocatable bundle in the build
