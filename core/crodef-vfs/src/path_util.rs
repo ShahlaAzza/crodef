@@ -55,10 +55,11 @@ pub fn normalize_virtual_path(virtual_path: &str) -> Result<VirtualPath> {
     }
 
     let share_name = segments[0].to_owned();
-    let mut rel_path = PathBuf::new();
-    for seg in &segments[1..] {
-        rel_path.push(seg);
-    }
+    let rel_path = if segments.len() > 1 {
+        PathBuf::from(segments[1..].join("/"))
+    } else {
+        PathBuf::new()
+    };
 
     Ok(VirtualPath::Share {
         share_name,
@@ -284,13 +285,21 @@ mod tests {
                 rel_path: PathBuf::new(),
             }
         );
+        let parsed = normalize_virtual_path("/Docs/sub/file.txt").unwrap();
         assert_eq!(
-            normalize_virtual_path("/Docs/sub/file.txt").unwrap(),
+            parsed,
             VirtualPath::Share {
                 share_name: "Docs".into(),
                 rel_path: PathBuf::from("sub/file.txt"),
             }
         );
+        if let VirtualPath::Share { rel_path, .. } = parsed {
+            assert_eq!(rel_path.to_str(), Some("sub/file.txt"));
+            assert_eq!(
+                validate_relative_path(&rel_path).unwrap(),
+                vec!["sub".to_string(), "file.txt".to_string()]
+            );
+        }
 
         // Traversal, NUL, and backslashes must all be blocked.
         for bad in [
