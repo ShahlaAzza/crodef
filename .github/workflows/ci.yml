@@ -392,6 +392,39 @@ jobs:
       - name: Fetch Flutter dependencies
         run: flutter pub get
 
+      - name: Prepare Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          REQUIRE_SIGNING="false"
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            REQUIRE_SIGNING="true"
+          fi
+          echo "CRODEF_REQUIRE_RELEASE_SIGNING=${REQUIRE_SIGNING}" >> "$GITHUB_ENV"
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/crodef-release.p12"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            {
+              echo "CRODEF_KEYSTORE_PATH=${KEYSTORE_PATH}"
+              echo "CRODEF_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}"
+              echo "CRODEF_KEY_ALIAS=${ANDROID_KEY_ALIAS}"
+              echo "CRODEF_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}"
+              echo "CRODEF_RELEASE_SIGNED=true"
+            } >> "$GITHUB_ENV"
+          elif [[ "${REQUIRE_SIGNING}" == "true" ]]; then
+            echo "::error::Android release signing secrets are missing for tag build ${GITHUB_REF}."
+            exit 1
+          else
+            echo "CRODEF_RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            echo "Android release signing secrets not present; falling back to debug signing for non-tag build."
+          fi
+
       - name: Build Android release APK
         run: |
           set -euo pipefail
@@ -405,6 +438,32 @@ jobs:
           flutter build apk --release
           mkdir -p dist
           cp -f build/app/outputs/flutter-apk/app-release.apk "dist/crodef-${TAG}-android.apk"
+
+      - name: Verify Android APK signature
+        run: |
+          set -euo pipefail
+          APK_PATH="dist/crodef-${RELEASE_TAG}-android.apk"
+          test -s "${APK_PATH}"
+          APKSIGNER="$(command -v apksigner || true)"
+          if [[ -z "${APKSIGNER}" && -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}/build-tools" ]]; then
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n1 || true)"
+          fi
+          if [[ -z "${APKSIGNER}" ]]; then
+            echo "::error::apksigner not found in PATH or \$ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          CERT_OUTPUT="$("${APKSIGNER}" verify --print-certs "${APK_PATH}")"
+          echo "${CERT_OUTPUT}"
+          if [[ "${CRODEF_RELEASE_SIGNED:-false}" == "true" || "${CRODEF_REQUIRE_RELEASE_SIGNING:-false}" == "true" ]]; then
+            if grep -q "CN=Android Debug" <<< "${CERT_OUTPUT}"; then
+              echo "::error::APK is signed with Android Debug certificate instead of release keystore."
+              exit 1
+            fi
+          fi
+
+      - name: Clean up temporary Android keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/crodef-release.p12"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
@@ -484,9 +543,9 @@ jobs:
           Portable archives (`.tar.gz`, `.zip`) and `SHA256SUMS.txt` checksums are attached under **Assets** below.
 
           ### Quick Usage Notes
-          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-__TAG__-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), and enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login). Toggle anytime under **Settings → Host Sharing & Service**.
+          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-__TAG__-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login), and configures an auto-started right-hand system tray monitor with **Stop Service** controls (also toggleable under **Settings → Host Sharing & Service**).
           - **Windows (`.exe`):** Run `crodef-__TAG__-windows-x64-setup.exe`. Installs `crodef.exe`, `crodef-cli.exe` on `PATH`, the WinFsp 2.1+ runtime (if missing), a Private-network Windows Firewall rule for TCP `22440`, and tray background startup on sign-in (`Start with Windows` in Settings). Remote shares integrate at `\\crodef\<DeviceName>`.
-          - **Android (`.apk`):** Install `crodef-__TAG__-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
+          - **Android (`.apk`):** Install `crodef-__TAG__-android.apk` (enable *Install unknown apps* if prompted). Signed with Crodef's persistent release key starting in `v0.1.3+` for seamless in-place updates without losing paired devices (if upgrading from `v0.1.0`–`v0.1.2`, uninstall the older build once before installing). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
           - **Portable Archives (Assets):** `.tar.gz` (requires `fuse3` / `fusermount3`, mounts at `~/Crodef/<DeviceName>`) and `.zip` (requires [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases)).
           EOF
           sed -i "s|__TAG__|${TAG}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"

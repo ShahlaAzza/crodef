@@ -8,7 +8,7 @@ import '../widgets/os_icon.dart';
 import 'remote_browser_screen.dart';
 
 /// Screen 1: Trusted devices, online/offline status, desktop mounts, and
-/// primary "Buka di Files / Explorer / System Files" action.
+/// primary "Open in Files / Explorer / System Files" action.
 class DevicesScreen extends StatelessWidget {
   const DevicesScreen({
     super.key,
@@ -81,6 +81,8 @@ class _HostBanner extends StatelessWidget {
   Widget build(BuildContext context) {
     final state = controller.state;
     final hostRunning = state?.hostRunning ?? false;
+    final serviceManaged = controller.isHostServiceManaged;
+    final effectiveActive = hostRunning || serviceManaged;
     final scheme = Theme.of(context).colorScheme;
     return Card(
       color: scheme.surfaceContainerLow,
@@ -89,8 +91,8 @@ class _HostBanner extends StatelessWidget {
         child: Row(
           children: [
             Icon(
-              hostRunning ? Icons.cell_tower : Icons.portable_wifi_off,
-              color: hostRunning ? scheme.primary : scheme.outline,
+              effectiveActive ? Icons.cell_tower : Icons.portable_wifi_off,
+              color: effectiveActive ? scheme.primary : scheme.outline,
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -106,7 +108,9 @@ class _HostBanner extends StatelessWidget {
                   Text(
                     hostRunning
                         ? 'Host active on port ${state?.sftpPort ?? 22440} • ${state?.shares.length ?? 0} shares'
-                        : 'Host paused (client access still works)',
+                        : serviceManaged
+                            ? 'Background service active on port ${state?.sftpPort ?? 22440} • ${state?.shares.length ?? 0} shares'
+                            : 'Host paused (client access still works)',
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                 ],
@@ -114,7 +118,7 @@ class _HostBanner extends StatelessWidget {
             ),
             Switch(
               key: const Key('devices_host_switch'),
-              value: hostRunning,
+              value: effectiveActive,
               onChanged: controller.busy
                   ? null
                   : (v) => controller.toggleHostSharing(v),

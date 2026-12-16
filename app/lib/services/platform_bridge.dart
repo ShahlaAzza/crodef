@@ -111,7 +111,7 @@ abstract class PlatformBridge {
   String get fileManagerName;
 
   /// Primary "open remote device" button label.
-  String get openFilesLabel => 'Buka di $fileManagerName';
+  String get openFilesLabel => 'Open in $fileManagerName';
 
   /// Root folder holding desktop mounts (`~/Crodef` or `\\crodef`).
   String get mountRoot;
@@ -165,6 +165,9 @@ abstract class PlatformBridge {
 
   /// Linux: reloads or restarts `crodef.service` so it picks up updated config.
   Future<bool> restartBackgroundService() async => false;
+
+  /// Linux: stops `crodef.service` without changing boot autostart enablement.
+  Future<bool> stopBackgroundService() async => false;
 }
 
 String _basename(String path) {
@@ -389,6 +392,25 @@ class LinuxPlatformBridge extends PlatformBridge {
     }
   }
 
+  Future<void> _syncAutostartOverride(bool enable) async {
+    try {
+      final overrideFile =
+          File('$homeDir/.config/autostart/dev.crodef.app.desktop');
+      if (enable) {
+        if (await overrideFile.exists()) {
+          await overrideFile.delete();
+        }
+      } else {
+        await overrideFile.parent.create(recursive: true);
+        await overrideFile.writeAsString(
+          '[Desktop Entry]\nType=Application\nName=Crodef\nHidden=true\n',
+        );
+      }
+    } catch (_) {
+      // Best-effort: autostart override failure must not break systemd control.
+    }
+  }
+
   @override
   Future<bool> setBackgroundServiceEnabled(bool enable) async {
     try {
@@ -406,13 +428,16 @@ class LinuxPlatformBridge extends PlatformBridge {
             // Best-effort: linger may already be enabled by the .deb postinst script.
           }
         }
+        await _syncAutostartOverride(true);
         return true;
       } else {
         final res = await commandRunner(
           'systemctl',
           ['--user', 'disable', '--now', serviceName],
         );
-        return res.exitCode == 0;
+        if (res.exitCode != 0) return false;
+        await _syncAutostartOverride(false);
+        return true;
       }
     } catch (_) {
       return false;
@@ -425,6 +450,19 @@ class LinuxPlatformBridge extends PlatformBridge {
       final res = await commandRunner(
         'systemctl',
         ['--user', 'reload-or-restart', serviceName],
+      );
+      return res.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> stopBackgroundService() async {
+    try {
+      final res = await commandRunner(
+        'systemctl',
+        ['--user', 'stop', serviceName],
       );
       return res.exitCode == 0;
     } catch (_) {

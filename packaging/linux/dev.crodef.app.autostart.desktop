@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Crodef
+GenericName=Cross-Device Filesystem
+Comment=LAN-only cross-device P2P filesystem
+Exec=/usr/bin/crodef --background
+Icon=dev.crodef.app
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+NoDisplay=true
+StartupWMClass=dev.crodef.app
+X-GNOME-Autostart-enabled=true
+X-GNOME-Autostart-Delay=2

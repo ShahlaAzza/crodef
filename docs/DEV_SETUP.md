@@ -134,8 +134,8 @@ Outputs `core\target\release\crodef_ffi.dll` and `core\target\release\crodef-cli
    .\packaging\windows\build-installer.ps1 `
      -BundleDir app\build\windows\x64\runner\Release `
      -OutputDir app\dist `
-     -BaseFilename crodef-v0.1.2-windows-x64-setup `
-     -Version 0.1.2
+     -BaseFilename crodef-v0.1.3-windows-x64-setup `
+     -Version 0.1.3
    ```
    Pass `-WinFspMsi <path-to-winfsp.msi>` to bundle the unmodified WinFsp 2.1+ installer.
 
@@ -201,7 +201,19 @@ Verify both ABIs were generated:
    flutter doctor --android-licenses
    flutter doctor -v
    ```
-2. Run checks and build the APK:
+2. **Optional local release signing** (if omitted, local/PR builds fall back to Android debug signing):
+   - Provide `app/android/key.properties` (gitignored):
+     ```properties
+     storeFile=/path/to/crodef-release.p12
+     storeType=PKCS12
+     storePassword=<keystore-password>
+     keyAlias=crodef
+     keyPassword=<key-password>
+     ```
+   - Or export environment variables: `CRODEF_KEYSTORE_PATH`, `CRODEF_KEYSTORE_PASSWORD`, `CRODEF_KEY_ALIAS`, `CRODEF_KEY_PASSWORD`.
+   - Set `CRODEF_REQUIRE_RELEASE_SIGNING=true` (enforced automatically for `v*` tag builds in CI) to fail the Gradle build if release signing credentials are missing.
+   - Never commit `*.p12`, `*.jks`, `*.keystore`, or `key.properties` to git.
+3. Run checks and build the APK:
    ```bash
    cd app
    flutter pub get
@@ -210,6 +222,7 @@ Verify both ABIs were generated:
    flutter build apk --release
    ```
    The release APK is written to `app/build/app/outputs/flutter-apk/app-release.apk`.
+   Official `v0.1.3+` release APKs are signed with Crodef's persistent release key for in-place updates; if upgrading on Android from a debug-signed `v0.1.0`–`v0.1.2` build, uninstall the older APK once before installing `v0.1.3+`.
 
 ---
 

@@ -16,7 +16,7 @@ Every device acts as both a **Host** (exposing selected local folders through a 
 - **Zero-Cloud LAN Transport:** Pure-Rust SSH2 / SFTP v3 (`russh`, `russh-sftp`) + `crodef-ctrl` JSON-RPC over TCP `22440` with mDNS (`_crodef._tcp.local.`) peer discovery.
 - **Strong Pairing & ACLs:** Ed25519 `publickey`-only auth, pinned host keys, 128-bit single-use QR tokens (`crodef://pair?...`), 6-digit SAS verification (`X25519` + `HKDF-SHA256`), and per-share `None` / `ReadOnly` / `ReadWrite` per-device permissions.
 - **Native Explorer Integration:** FUSE3 on Linux (`~/Crodef/<DeviceName>`), WinFsp on Windows (`\\crodef\<DeviceName>`), and `CrodefDocumentsProvider` in Android System Files.
-- **Background Operation & Tray Controls:** Linux `.deb` installs a `systemd --user` background service (`crodef.service`) with lingering for pre-login boot startup; Windows `.exe` installs system-tray background startup on sign-in (`Start with Windows`), `crodef-cli` on `PATH`, WinFsp 2.1+, and a Private-network firewall rule.
+- **Background Operation & Tray Controls:** Linux `.deb` installs a `systemd --user` background service (`crodef.service`) with lingering for pre-login boot startup, an auto-started right-hand system tray monitor, and **Stop Service** controls; Windows `.exe` installs system-tray background startup on sign-in (`Start with Windows`), `crodef-cli` on `PATH`, WinFsp 2.1+, and a Private-network firewall rule.
 
 ---
 
@@ -43,11 +43,11 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
   ```bash
   sudo apt install ./crodef-vX.Y.Z-linux-x64.deb
   ```
-  Installs `/usr/bin/crodef`, `/usr/bin/crodef-cli`, desktop integration (`dev.crodef.app`), and enables `crodef.service` with lingering so Crodef runs in the background even before desktop login. Toggle anytime under **Settings → Host Sharing & Service**.
+  Installs `/usr/bin/crodef`, `/usr/bin/crodef-cli`, desktop integration (`dev.crodef.app`), an auto-started right-hand system tray monitor (`--background`), and enables `crodef.service` with lingering so Crodef runs in the background even before desktop login. Toggle or **Stop Service** anytime from the tray or **Settings → Host Sharing & Service**.
 - **Windows (`.exe`):**
   Run `crodef-vX.Y.Z-windows-x64-setup.exe`. Installs `crodef.exe`, `crodef-cli.exe` (on system `PATH`), the official WinFsp 2.1+ runtime (if missing), a Private-profile Windows Firewall rule for TCP `22440`, and tray background startup on Windows sign-in (`crodef.exe --background`, toggleable under **Settings → Host Sharing & Service → Start with Windows**).
 - **Android (`.apk`):**
-  Install `crodef-vX.Y.Z-android.apk` (allow *Install unknown apps* if prompted). Remote devices appear in the Android System Files app and can also be browsed inside the Crodef app.
+  Install `crodef-vX.Y.Z-android.apk` (allow *Install unknown apps* if prompted). Signed with Crodef's persistent release key from `v0.1.3+` so future releases update in-place without losing paired devices (if upgrading from `v0.1.0`–`v0.1.2`, uninstall the older build once before installing). Remote devices appear in the Android System Files app and can also be browsed inside the Crodef app.
 
 ---
 

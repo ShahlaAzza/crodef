@@ -44,7 +44,7 @@ void main() {
   }
 
   group('DevicesScreen & platform action labels', () {
-    testWidgets('shows devices, mount toggle, Buka di Files, and + Pair FAB', (
+    testWidgets('shows devices, mount toggle, Open in Files, and + Pair FAB', (
       tester,
     ) async {
       final backend = FakeCrodefBackend();
@@ -60,7 +60,7 @@ void main() {
       expect(find.text('Workstation'), findsOneWidget);
       expect(find.text('Online'), findsOneWidget);
       expect(find.text('Offline'), findsOneWidget);
-      expect(find.text('Buka di Files'), findsNWidgets(2));
+      expect(find.text('Open in Files'), findsNWidgets(2));
 
       // Toggle mount chip for Pixel-9.
       await tester.tap(find.byKey(const Key('mount_toggle_dev-phone-1')));
@@ -79,11 +79,11 @@ void main() {
       expect(find.text('QR Code'), findsOneWidget);
     });
 
-    testWidgets('shows Buka di Explorer on Windows and Buka di System Files on Android', (
+    testWidgets('shows Open in Explorer on Windows and Open in System Files on Android', (
       tester,
     ) async {
       final winCtrl = await pumpCrodef(tester, platform: CrodefPlatform.windows);
-      expect(find.text('Buka di Explorer'), findsNWidgets(2));
+      expect(find.text('Open in Explorer'), findsNWidgets(2));
       expect(find.byKey(const Key('mount_toggle_dev-phone-1')), findsOneWidget);
       winCtrl.dispose();
 
@@ -91,7 +91,7 @@ void main() {
         tester,
         platform: CrodefPlatform.android,
       );
-      expect(find.text('Buka di System Files'), findsNWidgets(2));
+      expect(find.text('Open in System Files'), findsNWidgets(2));
       expect(find.byKey(const Key('mount_toggle_dev-phone-1')), findsNothing);
       expect(
         find.byKey(const Key('auto_mount_toggle_dev-phone-1')),

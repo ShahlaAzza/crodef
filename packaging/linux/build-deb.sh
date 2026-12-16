@@ -64,6 +64,7 @@ trap 'rm -rf "${STAGE_DIR}"' EXIT
 PKG_ROOT="${STAGE_DIR}/crodef_${VERSION}_${ARCH}"
 mkdir -p \
   "${PKG_ROOT}/DEBIAN" \
+  "${PKG_ROOT}/etc/xdg/autostart" \
   "${PKG_ROOT}/opt/crodef" \
   "${PKG_ROOT}/usr/bin" \
   "${PKG_ROOT}/usr/lib/systemd/user" \
@@ -80,9 +81,10 @@ install -m 0755 "${CLI_BIN}" "${PKG_ROOT}/usr/bin/crodef-cli"
 # Wrapper/symlink for GUI entrypoint
 ln -s /opt/crodef/crodef "${PKG_ROOT}/usr/bin/crodef"
 
-# Install systemd user service, desktop entry, and exact-size hicolor + pixmap icons
+# Install systemd user service, desktop entries, and exact-size hicolor + pixmap icons
 install -m 0644 "${SCRIPT_DIR}/crodef.service" "${PKG_ROOT}/usr/lib/systemd/user/crodef.service"
 install -m 0644 "${SCRIPT_DIR}/dev.crodef.app.desktop" "${PKG_ROOT}/usr/share/applications/dev.crodef.app.desktop"
+install -m 0644 "${SCRIPT_DIR}/dev.crodef.app.autostart.desktop" "${PKG_ROOT}/etc/xdg/autostart/dev.crodef.app.desktop"
 
 python3 - "${REPO_ROOT}" "${PKG_ROOT}" <<'PY'
 import os
@@ -196,6 +198,9 @@ Description: Crodef LAN-only cross-device P2P filesystem
  at boot even before desktop login.
 EOF
 
+printf '/etc/xdg/autostart/dev.crodef.app.desktop\n' > "${PKG_ROOT}/DEBIAN/conffiles"
+chmod 0644 "${PKG_ROOT}/DEBIAN/conffiles"
+
 cat > "${PKG_ROOT}/DEBIAN/postinst" <<'EOF'
 #!/bin/sh
 set -e
@@ -256,6 +261,9 @@ if [ "$1" = "remove" ] || [ "$1" = "purge" ]; then
       su - "${TARGET_USER}" -s /bin/sh -c \
         "XDG_RUNTIME_DIR=/run/user/${TARGET_UID} DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/${TARGET_UID}/bus systemctl --user disable --now crodef.service" \
         >/dev/null 2>&1 || true
+    fi
+    if command -v pkill >/dev/null 2>&1; then
+      pkill -u "${TARGET_UID}" -x crodef >/dev/null 2>&1 || true
     fi
   fi
 

@@ -177,7 +177,7 @@ void main() {
       addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
 
       final bridge = AndroidPlatformBridge();
-      expect(bridge.openFilesLabel, 'Buka di System Files');
+      expect(bridge.openFilesLabel, 'Open in System Files');
       expect(await bridge.initNode(), contains('Phone'));
 
       final folder = await bridge.pickFolder();
@@ -221,7 +221,7 @@ void main() {
         },
         directoryPicker: () async => '/home/alice/Shared',
       );
-      expect(linux.openFilesLabel, 'Buka di Files');
+      expect(linux.openFilesLabel, 'Open in Files');
       expect(linux.mountLocationFor('Work Laptop'), '/home/alice/Crodef/Work Laptop');
       await linux.openDeviceFiles(deviceId: '1', deviceName: 'Work Laptop');
       expect(linuxCalls.single.$1, 'xdg-open');
@@ -235,7 +235,7 @@ void main() {
         },
         directoryPicker: () async => r'C:\Users\alice\Docs',
       );
-      expect(win.openFilesLabel, 'Buka di Explorer');
+      expect(win.openFilesLabel, 'Open in Explorer');
       await win.openDeviceFiles(deviceId: '2', deviceName: 'NAS');
       await win.launchFirewallHelper(
         'New-NetFirewallRule -DisplayName "Crodef" -Profile Private',
@@ -312,6 +312,37 @@ void main() {
         'Crodef',
         '/f',
       ]);
+    });
+
+    test('LinuxPlatformBridge stopBackgroundService and autostart override sync', () async {
+      final tempHome = await Directory.systemTemp.createTemp('crodef_home_');
+      addTearDown(() async {
+        if (await tempHome.exists()) await tempHome.delete(recursive: true);
+      });
+
+      final linuxCmds = <(String, List<String>)>[];
+      final linux = LinuxPlatformBridge(
+        homeDir: tempHome.path,
+        username: 'alice',
+        commandRunner: (exe, args) async {
+          linuxCmds.add((exe, args));
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+
+      expect(await linux.stopBackgroundService(), isTrue);
+      expect(linuxCmds.last.$1, 'systemctl');
+      expect(linuxCmds.last.$2, ['--user', 'stop', 'crodef.service']);
+
+      final overrideFile = File(
+        '${tempHome.path}/.config/autostart/dev.crodef.app.desktop',
+      );
+      expect(await linux.setBackgroundServiceEnabled(false), isTrue);
+      expect(await overrideFile.exists(), isTrue);
+      expect(await overrideFile.readAsString(), contains('Hidden=true'));
+
+      expect(await linux.setBackgroundServiceEnabled(true), isTrue);
+      expect(await overrideFile.exists(), isFalse);
     });
   });
 
@@ -484,6 +515,99 @@ void main() {
       await controller.revokeDevice('dev-phone-1');
       expect(platform.restartBackgroundServiceCalls, beforeReloads + 2);
       expect(controller.isAutoMountEnabled('dev-phone-1'), isFalse);
+    });
+
+    test('TrayService tolerates setToolTip error, uses Stop Service, and deduplicates menu rebuilds', () async {
+      final adapter = FakeDesktopTrayAdapter()..throwOnSetToolTip = true;
+      final tray = TrayService(adapter: adapter);
+
+      await tray.initialize(hostRunning: false, connectedCount: 0);
+      expect(tray.isInitialized, isTrue);
+      expect(adapter.setMenuCalls, 1);
+      final items = adapter.lastMenu?.items ?? const <MenuItem>[];
+      expect(items.length, 7);
+      expect(items.first.label, 'Crodef — Service Stopped (0 online)');
+      expect(items.last.key, TrayService.keyQuit);
+      expect(items.last.label, 'Stop Service');
+
+      tray.onWindowClose();
+      expect(adapter.windowVisible, isFalse);
+
+      await tray.updateStatus(
+        hostRunning: false,
+        serviceManaged: false,
+        connectedCount: 0,
+      );
+      expect(adapter.setMenuCalls, 1);
+
+      await tray.updateStatus(
+        hostRunning: true,
+        serviceManaged: false,
+        connectedCount: 2,
+      );
+      expect(adapter.setMenuCalls, 2);
+      expect(
+        adapter.lastMenu?.items?.first.label,
+        'Crodef — Host Active (2 online)',
+      );
+    });
+
+    test('TrayService serviceManaged shows Service Active, checked Host Sharing, and toggles off', () async {
+      final adapter = FakeDesktopTrayAdapter();
+      bool? toggledTo;
+      final tray = TrayService(
+        adapter: adapter,
+        onToggleHost: (enable) async => toggledTo = enable,
+      );
+
+      await tray.initialize(
+        hostRunning: false,
+        serviceManaged: true,
+        connectedCount: 3,
+      );
+      final items = adapter.lastMenu?.items ?? const <MenuItem>[];
+      expect(items.first.label, 'Crodef — Service Active (3 online)');
+      final toggleItem = items.firstWhere(
+        (m) => m.key == TrayService.keyToggleHost,
+      );
+      expect(toggleItem.checked, isTrue);
+
+      tray.onTrayMenuItemClick(MenuItem(key: TrayService.keyToggleHost));
+      expect(toggledTo, isFalse);
+    });
+
+    test('CrodefController stopServiceAndShutdown and toggleHostSharing(false) stop crodef.service', () async {
+      final adapter = FakeDesktopTrayAdapter();
+      final tray = TrayService(adapter: adapter);
+      final backend = FakeCrodefBackend(
+        initialState: FakeCrodefBackend.defaultState().copyWith(
+          hostRunning: false,
+        ),
+      );
+      final platform = FakePlatformBridge(
+        simulatedPlatform: CrodefPlatform.linux,
+        backgroundServiceEnabled: true,
+        backgroundServiceActive: true,
+      );
+      final controller = CrodefController(
+        backend: backend,
+        platform: platform,
+        trayService: tray,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize(startPolling: false);
+      expect(controller.isHostServiceManaged, isTrue);
+      expect(controller.isHostEffectivelyRunning, isTrue);
+
+      expect(await controller.toggleHostSharing(false), isTrue);
+      expect(platform.stopBackgroundServiceCalls, 1);
+      expect(backend.stopHostCalls, 0);
+      expect(controller.isHostServiceManaged, isFalse);
+
+      await controller.stopServiceAndShutdown();
+      expect(backend.shutdownCalls, 1);
+      expect(platform.stopBackgroundServiceCalls, 2);
     });
   });
 }

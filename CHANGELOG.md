@@ -4,6 +4,15 @@ All notable changes to Crodef are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.1.3] - 2026-12-16
+
+### Added
+- **Persistent Android APK Release Signing (`v0.1.3+`):** Configured `app/android/app/build.gradle.kts` and CI release builds to sign release APKs with Crodef's persistent PKCS#12 release certificate (verified via `apksigner verify --print-certs`), enabling seamless in-place updates starting from `v0.1.3+` while preserving debug-signing fallback for local/PR dev builds. Users upgrading from debug-signed `v0.1.0`–`v0.1.2` must uninstall the older APK once before installing `v0.1.3+`.
+- **Linux Right-Hand System Tray Monitor & Stop Service Controls:** Added XDG desktop autostart (`--background`) for the right-hand system tray monitor and **Stop Service** controls across the tray menu and Settings.
+
+### Fixed
+- **English Localization Audit:** Standardized remaining Android foreground service notification strings to English (`Crodef Sharing Active`).
+
 ## [v0.1.2] - 2026-12-16
 
 ### Added

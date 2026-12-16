@@ -46,6 +46,7 @@ class CrodefController extends ChangeNotifier {
 
   Timer? _pollTimer;
   Timer? _qrTimer;
+  int _refreshCount = 0;
   bool _disposed = false;
 
   CrodefState? get state => _state;
@@ -59,6 +60,11 @@ class CrodefController extends ChangeNotifier {
   int get androidIdleTimeoutMinutes => _androidIdleTimeoutMinutes;
   BackgroundServiceStatus get backgroundServiceStatus =>
       _backgroundServiceStatus;
+  bool get isHostServiceManaged =>
+      platform.platform == CrodefPlatform.linux &&
+      _backgroundServiceStatus.active;
+  bool get isHostEffectivelyRunning =>
+      (_state?.hostRunning ?? false) || isHostServiceManaged;
 
   PairingQrSession? get activeQr => _activeQr;
   int get qrSecondsRemaining => _qrSecondsRemaining;
@@ -129,10 +135,20 @@ class CrodefController extends ChangeNotifier {
             await platform.getBackgroundServiceStatus();
         await _initTray(startHidden: startHidden);
         if (startHidden &&
+            platform.platform == CrodefPlatform.linux &&
+            _backgroundServiceStatus.supported &&
+            _backgroundServiceStatus.enabled &&
+            !_backgroundServiceStatus.active) {
+          await platform.setBackgroundServiceEnabled(true);
+          _backgroundServiceStatus =
+              await platform.getBackgroundServiceStatus();
+          await _syncTray();
+        }
+        if (startHidden &&
             _state != null &&
-            !_state!.hostRunning &&
+            !isHostEffectivelyRunning &&
             !(platform.platform == CrodefPlatform.linux &&
-                _backgroundServiceStatus.active)) {
+                _backgroundServiceStatus.supported)) {
           final startRes = await backend.startHost();
           if (startRes.isOk) {
             await refreshState(silent: true);
@@ -162,9 +178,10 @@ class CrodefController extends ChangeNotifier {
     tray.onOpenMountRoot = () async {
       await openMountRoot();
     };
-    tray.onQuit = shutdown;
+    tray.onQuit = stopServiceAndShutdown;
     await tray.initialize(
       hostRunning: _state?.hostRunning ?? false,
+      serviceManaged: isHostServiceManaged,
       connectedCount: _onlineTrustedCount(),
       mountRootLabel: platform.mountRoot,
       isWindows: platform.platform == CrodefPlatform.windows || Platform.isWindows,
@@ -186,6 +203,7 @@ class CrodefController extends ChangeNotifier {
     if (tray == null || st == null) return;
     await tray.updateStatus(
       hostRunning: st.hostRunning,
+      serviceManaged: isHostServiceManaged,
       connectedCount: _onlineTrustedCount(),
       mountRootLabel: platform.mountRoot,
     );
@@ -198,6 +216,10 @@ class CrodefController extends ChangeNotifier {
     if (res.isOk) {
       _state = res.dataOrNull;
       _syncActiveQrWithSnapshot();
+      if (platform.isDesktop && (!silent || ++_refreshCount % 5 == 0)) {
+        _backgroundServiceStatus =
+            await platform.getBackgroundServiceStatus();
+      }
       await _syncTray();
       _notify();
       await _autoMountEligibleDevices();
@@ -368,12 +390,24 @@ class CrodefController extends ChangeNotifier {
 
   Future<bool> toggleHostSharing(bool enable) => _runBusy(() async {
         if (enable) {
+          if (isHostServiceManaged) {
+            await refreshState(silent: true);
+            return true;
+          }
           if (platform.platform == CrodefPlatform.linux &&
-              _backgroundServiceStatus.active) {
-            // Stop the systemd daemon first so the GUI host can bind the SFTP port cleanly.
-            await platform.setBackgroundServiceEnabled(false);
+              _backgroundServiceStatus.supported &&
+              _backgroundServiceStatus.enabled &&
+              !_backgroundServiceStatus.active) {
+            final ok = await platform.setBackgroundServiceEnabled(true);
             _backgroundServiceStatus =
                 await platform.getBackgroundServiceStatus();
+            await refreshState(silent: true);
+            if (ok) {
+              _statusMessage = 'Host sharing started (crodef.service)';
+            } else {
+              _errorMessage = 'Failed to start crodef.service';
+            }
+            return ok;
           }
           final res = await backend.startHost();
           if (!res.isOk) {
@@ -389,10 +423,22 @@ class CrodefController extends ChangeNotifier {
           _statusMessage = 'Host sharing started';
           return true;
         } else {
-          final res = await backend.stopHost();
-          if (!res.isOk) {
-            _errorMessage = res.errorOrNull?.message;
-            return false;
+          if (isHostServiceManaged) {
+            final ok = await platform.stopBackgroundService();
+            _backgroundServiceStatus =
+                await platform.getBackgroundServiceStatus();
+            if (!ok) {
+              _errorMessage = 'Failed to stop crodef.service';
+              await refreshState(silent: true);
+              return false;
+            }
+          }
+          if (_state?.hostRunning ?? false) {
+            final res = await backend.stopHost();
+            if (!res.isOk) {
+              _errorMessage = res.errorOrNull?.message;
+              return false;
+            }
           }
           if (platform.isAndroid) {
             await platform.stopHostService();
@@ -761,6 +807,15 @@ class CrodefController extends ChangeNotifier {
       _notify();
     }
     return ok;
+  }
+
+  Future<void> stopServiceAndShutdown() async {
+    await shutdown();
+    if (platform.platform == CrodefPlatform.linux) {
+      try {
+        await platform.stopBackgroundService();
+      } catch (_) {}
+    }
   }
 
   Future<void> shutdown() async {

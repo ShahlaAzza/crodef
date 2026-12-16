@@ -247,7 +247,8 @@ class CrodefHostService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val contentText = "Crodef Sharing Aktif \u2022 $connectedDevices perangkat"
+        val deviceLabel = if (connectedDevices == 1) "device" else "devices"
+        val contentText = "${getString(R.string.host_notification_title)} \u2022 $connectedDevices $deviceLabel"
         return Notification.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_crodef_notification)
             .setContentTitle(getString(R.string.app_name))

@@ -132,6 +132,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     CrodefState? state,
   ) {
     final hostRunning = state?.hostRunning ?? false;
+    final serviceManaged = ctrl.isHostServiceManaged;
+    final effectiveActive = hostRunning || serviceManaged;
     final isLinux = ctrl.platform.platform == CrodefPlatform.linux;
     final isWindows = ctrl.platform.platform == CrodefPlatform.windows;
     final bg = ctrl.backgroundServiceStatus;
@@ -155,11 +157,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
               subtitle: Text(
                 hostRunning
                     ? 'Listening on port ${state?.sftpPort ?? 22440}'
-                    : (isLinux && bg.active)
-                        ? 'Managed by background daemon (crodef.service) on port ${state?.sftpPort ?? 22440}'
+                    : serviceManaged
+                        ? 'Managed by background service (crodef.service) on port ${state?.sftpPort ?? 22440}'
                         : 'Stopped — local shares are not advertised',
               ),
-              value: hostRunning,
+              value: effectiveActive,
               onChanged: ctrl.busy ? null : ctrl.toggleHostSharing,
             ),
             if (isLinux) ...[

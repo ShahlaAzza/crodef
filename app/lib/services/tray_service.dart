@@ -52,6 +52,9 @@ class PluginDesktopTrayAdapter implements DesktopTrayAdapter {
 
   @override
   Future<void> showWindow() async {
+    if (await windowManager.isMinimized()) {
+      await windowManager.restore();
+    }
     await windowManager.show();
     await windowManager.focus();
   }
@@ -60,20 +63,30 @@ class PluginDesktopTrayAdapter implements DesktopTrayAdapter {
   Future<void> hideWindow() => windowManager.hide();
 
   @override
-  Future<void> destroyWindow() => windowManager.destroy();
+  Future<void> destroyWindow() async {
+    try {
+      await windowManager.setPreventClose(false);
+    } catch (_) {}
+    await windowManager.destroy();
+  }
 
   @override
   Future<void> setTrayIcon(String assetPath) => trayManager.setIcon(assetPath);
 
   @override
-  Future<void> setTrayToolTip(String toolTip) =>
-      trayManager.setToolTip(toolTip);
+  Future<void> setTrayToolTip(String toolTip) async {
+    if (Platform.isLinux) return;
+    await trayManager.setToolTip(toolTip);
+  }
 
   @override
   Future<void> setTrayMenu(Menu menu) => trayManager.setContextMenu(menu);
 
   @override
-  Future<void> popUpTrayMenu() => trayManager.popUpContextMenu();
+  Future<void> popUpTrayMenu() async {
+    if (Platform.isLinux) return;
+    await trayManager.popUpContextMenu();
+  }
 
   @override
   Future<void> destroyTray() => trayManager.destroy();
@@ -121,8 +134,10 @@ class TrayService with TrayListener, WindowListener {
   bool _initialized = false;
   bool _quitting = false;
   bool _hostRunning = false;
+  bool _serviceManaged = false;
   int _connectedCount = 0;
   String _mountRootLabel = '~/Crodef';
+  String? _lastMenuSignature;
 
   bool get isInitialized => _initialized;
 
@@ -131,6 +146,7 @@ class TrayService with TrayListener, WindowListener {
 
   Future<void> initialize({
     bool hostRunning = false,
+    bool serviceManaged = false,
     int connectedCount = 0,
     String mountRootLabel = '~/Crodef',
     bool isWindows = false,
@@ -138,6 +154,7 @@ class TrayService with TrayListener, WindowListener {
   }) async {
     if (_initialized) return;
     _hostRunning = hostRunning;
+    _serviceManaged = serviceManaged;
     _connectedCount = connectedCount;
     _mountRootLabel = mountRootLabel;
 
@@ -146,8 +163,10 @@ class TrayService with TrayListener, WindowListener {
       _adapter.addListeners(this, this);
       final asset = isWindows ? windowsTrayIconAsset : linuxTrayIconAsset;
       await _adapter.setTrayIcon(asset);
-      await _adapter.setTrayToolTip('Crodef — LAN P2P Filesystem');
-      await _rebuildMenu();
+      try {
+        await _adapter.setTrayToolTip('Crodef — LAN P2P Filesystem');
+      } catch (_) {}
+      await _rebuildMenu(force: true);
       _initialized = true;
     } catch (_) {
       // Headless / test / missing AppIndicator environments should not crash the app.
@@ -156,47 +175,65 @@ class TrayService with TrayListener, WindowListener {
 
   Future<void> updateStatus({
     required bool hostRunning,
+    bool? serviceManaged,
     required int connectedCount,
     String? mountRootLabel,
   }) async {
     _hostRunning = hostRunning;
+    if (serviceManaged != null) _serviceManaged = serviceManaged;
     _connectedCount = connectedCount;
     if (mountRootLabel != null) _mountRootLabel = mountRootLabel;
     if (!_initialized) return;
+    final active = _hostRunning || _serviceManaged;
+    final hostLabel = active ? 'Host ON' : 'Host OFF';
     try {
-      final hostLabel = hostRunning ? 'Host ON' : 'Host OFF';
       await _adapter.setTrayToolTip(
         'Crodef ($hostLabel • $connectedCount online)',
       );
+    } catch (_) {}
+    try {
       await _rebuildMenu();
     } catch (_) {}
   }
 
-  Menu buildMenu() => Menu(
-        items: [
-          MenuItem(
-            key: 'status_header',
-            label:
-                'Crodef — ${_hostRunning ? 'Host Active' : 'Host Paused'} ($_connectedCount online)',
-            disabled: true,
-          ),
-          MenuItem.separator(),
-          MenuItem(key: keyShowWindow, label: 'Show Crodef'),
-          MenuItem.checkbox(
-            key: keyToggleHost,
-            label: 'Host Sharing',
-            checked: _hostRunning,
-          ),
-          MenuItem(
-            key: keyOpenMountRoot,
-            label: 'Open $_mountRootLabel',
-          ),
-          MenuItem.separator(),
-          MenuItem(key: keyQuit, label: 'Quit Crodef'),
-        ],
-      );
+  Menu buildMenu() {
+    final active = _hostRunning || _serviceManaged;
+    final statusLabel = _serviceManaged
+        ? 'Crodef — Service Active ($_connectedCount online)'
+        : _hostRunning
+            ? 'Crodef — Host Active ($_connectedCount online)'
+            : 'Crodef — Service Stopped ($_connectedCount online)';
+    return Menu(
+      items: [
+        MenuItem(
+          key: 'status_header',
+          label: statusLabel,
+          disabled: true,
+        ),
+        MenuItem.separator(),
+        MenuItem(key: keyShowWindow, label: 'Show Crodef'),
+        MenuItem.checkbox(
+          key: keyToggleHost,
+          label: 'Host Sharing',
+          checked: active,
+        ),
+        MenuItem(
+          key: keyOpenMountRoot,
+          label: 'Open $_mountRootLabel',
+        ),
+        MenuItem.separator(),
+        MenuItem(key: keyQuit, label: 'Stop Service'),
+      ],
+    );
+  }
 
-  Future<void> _rebuildMenu() => _adapter.setTrayMenu(buildMenu());
+  Future<void> _rebuildMenu({bool force = false}) async {
+    final signature =
+        '$_hostRunning|$_serviceManaged|$_connectedCount|$_mountRootLabel';
+    if (!force && signature == _lastMenuSignature) return;
+    await _adapter.setTrayMenu(buildMenu());
+    _lastMenuSignature = signature;
+  }
 
   Future<void> showWindow() async {
     try {
@@ -236,7 +273,7 @@ class TrayService with TrayListener, WindowListener {
         unawaited(showWindow());
         break;
       case keyToggleHost:
-        unawaited(onToggleHost?.call(!_hostRunning));
+        unawaited(onToggleHost?.call(!(_hostRunning || _serviceManaged)));
         break;
       case keyOpenMountRoot:
         unawaited(onOpenMountRoot?.call());
@@ -260,6 +297,7 @@ class TrayService with TrayListener, WindowListener {
   Future<void> dispose() async {
     if (!_initialized) return;
     _adapter.removeListeners(this, this);
+    _lastMenuSignature = null;
     _initialized = false;
   }
 }

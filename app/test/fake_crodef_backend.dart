@@ -4,6 +4,7 @@ import 'package:crodef/models/models.dart';
 import 'package:crodef/services/crodef_backend.dart';
 import 'package:crodef/services/platform_bridge.dart';
 import 'package:crodef/services/tray_service.dart';
+import 'package:flutter/services.dart';
 import 'package:tray_manager/tray_manager.dart';
 import 'package:window_manager/window_manager.dart';
 
@@ -512,15 +513,19 @@ class FakePlatformBridge extends PlatformBridge {
     this.allFilesAccess = false,
     this.backgroundServiceSupported = true,
     this.backgroundServiceEnabled = false,
-  });
+    bool? backgroundServiceActive,
+  }) : backgroundServiceActive =
+            backgroundServiceActive ?? backgroundServiceEnabled;
 
   final CrodefPlatform simulatedPlatform;
   PickedFolder? pickedFolder;
   bool allFilesAccess;
   bool backgroundServiceSupported;
   bool backgroundServiceEnabled;
+  bool backgroundServiceActive;
   final List<bool> setBackgroundServiceCalls = [];
   int restartBackgroundServiceCalls = 0;
+  int stopBackgroundServiceCalls = 0;
   final List<String> openedTargets = [];
   final List<String> openedLocalFiles = [];
   int startHostServiceCalls = 0;
@@ -623,7 +628,7 @@ class FakePlatformBridge extends PlatformBridge {
     return BackgroundServiceStatus(
       supported: true,
       enabled: backgroundServiceEnabled,
-      active: backgroundServiceEnabled,
+      active: backgroundServiceActive,
       lingerEnabled:
           simulatedPlatform == CrodefPlatform.linux && backgroundServiceEnabled,
     );
@@ -634,13 +639,22 @@ class FakePlatformBridge extends PlatformBridge {
     setBackgroundServiceCalls.add(enable);
     if (!backgroundServiceSupported) return false;
     backgroundServiceEnabled = enable;
+    backgroundServiceActive = enable;
     return true;
   }
 
   @override
   Future<bool> restartBackgroundService() async {
     restartBackgroundServiceCalls++;
-    return backgroundServiceEnabled;
+    return backgroundServiceActive;
+  }
+
+  @override
+  Future<bool> stopBackgroundService() async {
+    stopBackgroundServiceCalls++;
+    if (!backgroundServiceSupported) return false;
+    backgroundServiceActive = false;
+    return true;
   }
 }
 
@@ -650,6 +664,8 @@ class FakeDesktopTrayAdapter implements DesktopTrayAdapter {
   bool windowVisible = true;
   bool windowDestroyed = false;
   bool trayDestroyed = false;
+  bool throwOnSetToolTip = false;
+  int setMenuCalls = 0;
   String? iconPath;
   String? tooltip;
   Menu? lastMenu;
@@ -676,10 +692,18 @@ class FakeDesktopTrayAdapter implements DesktopTrayAdapter {
   Future<void> setTrayIcon(String assetPath) async => iconPath = assetPath;
 
   @override
-  Future<void> setTrayToolTip(String toolTip) async => tooltip = toolTip;
+  Future<void> setTrayToolTip(String toolTip) async {
+    if (throwOnSetToolTip) {
+      throw MissingPluginException('setToolTip not implemented');
+    }
+    tooltip = toolTip;
+  }
 
   @override
-  Future<void> setTrayMenu(Menu menu) async => lastMenu = menu;
+  Future<void> setTrayMenu(Menu menu) async {
+    setMenuCalls++;
+    lastMenu = menu;
+  }
 
   @override
   Future<void> popUpTrayMenu() async {}
