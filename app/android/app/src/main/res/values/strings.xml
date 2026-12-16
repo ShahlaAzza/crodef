@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Crodef</string>
+    <string name="documents_provider_label">Crodef</string>
+    <string name="host_notification_channel_id">crodef_host_channel</string>
+    <string name="host_notification_channel_name">Crodef File Sharing</string>
+    <string name="host_notification_channel_desc">Keeps LAN peer discovery and SSH/SFTP file sharing active while running in the background.</string>
+    <string name="host_notification_title">Crodef Sharing Aktif</string>
+    <string name="host_notification_stop">Stop</string>
+</resources>

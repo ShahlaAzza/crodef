@@ -1,0 +1,36 @@
+# Rust build artifacts
+core/target/
+**/*.rs.bk
+
+# macOS / OS metadata
+.DS_Store
+Thumbs.db
+
+# Flutter / Dart
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/build/
+app/dist/
+app/.packages
+app/.pub-cache/
+app/android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+
+# Release packaging artifacts
+release-assets/
+
+# JetBrains / Android Studio / IDEs
+.idea/
+*.iml
+.vscode/
+
+# Local keystores, secrets, and runtime identities
+*.jks
+*.keystore
+key.properties
+local.properties
+.env
+.env.*
+*.pem
+*.key
+secrets/

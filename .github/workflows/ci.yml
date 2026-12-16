@@ -1,0 +1,409 @@
+name: Crodef CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-linux:
+    name: Rust Core (Linux)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Ensure fusermount3 is available
+        run: which fusermount3 || (sudo apt-get update && sudo apt-get install -y fuse3)
+
+      - name: Run workspace tests (pure-Rust, no libfuse3-dev)
+        run: cargo test --workspace
+
+      - name: Build crodef-ffi release shared library
+        run: cargo build -p crodef-ffi --release
+
+      - name: Upload Linux FFI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-ffi-linux
+          path: core/target/release/libcrodef_ffi.so
+          if-no-files-found: error
+
+  rust-windows:
+    name: Rust Core (Windows + WinFsp)
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install WinFsp MSI and Developer SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/winfsp/winfsp/releases?per_page=10' -Headers @{ 'User-Agent' = 'crodef-ci' }
+          $msiAsset = $null
+          foreach ($rel in $releases) {
+            $msiAsset = $rel.assets | Where-Object { $_.name -match '^winfsp-2\.1\.\d+\.msi$' } | Select-Object -First 1
+            if ($msiAsset) { break }
+          }
+          if (-not $msiAsset) {
+            $latest = Invoke-RestMethod -Uri 'https://api.github.com/repos/winfsp/winfsp/releases/latest' -Headers @{ 'User-Agent' = 'crodef-ci' }
+            $msiAsset = $latest.assets | Where-Object { $_.name -match '^winfsp-.*\.msi$' } | Select-Object -First 1
+          }
+          if (-not $msiAsset) {
+            throw 'Failed to locate WinFsp MSI release asset'
+          }
+          $msiPath = Join-Path $env:RUNNER_TEMP $msiAsset.name
+          Invoke-WebRequest -Uri $msiAsset.browser_download_url -OutFile $msiPath
+          $proc = Start-Process -FilePath 'msiexec.exe' -ArgumentList @('/i', $msiPath, '/qn', '/norestart', 'ADDLOCAL=ALL') -Wait -PassThru
+          if ($proc.ExitCode -ne 0) {
+            throw "msiexec exited with code $($proc.ExitCode)"
+          }
+          if (-not (Test-Path 'C:\Program Files (x86)\WinFsp\lib\winfsp-x64.lib')) {
+            throw 'WinFsp Developer SDK (winfsp-x64.lib) was not installed'
+          }
+
+      - name: Install Rust toolchain (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Run workspace tests
+        run: cargo test --workspace
+
+      - name: Build crodef-win-winfsp and crodef-ffi release
+        run: cargo build -p crodef-win-winfsp -p crodef-ffi --release
+
+      - name: Upload Windows FFI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-ffi-windows
+          path: core/target/release/crodef_ffi.dll
+          if-no-files-found: error
+
+  rust-android:
+    name: Rust Core (Android JNI)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Android SDK and NDK
+        uses: android-actions/setup-android@v3
+
+      - name: Ensure Android NDK is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            yes | sdkmanager --install "ndk;27.2.12479018" >/dev/null
+            echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Build libcrodef_ffi.so for arm64-v8a and x86_64
+        run: |
+          mkdir -p ../app/android/app/src/main/jniLibs
+          cargo ndk \
+            -t arm64-v8a \
+            -t x86_64 \
+            -o ../app/android/app/src/main/jniLibs \
+            build -p crodef-ffi --release
+          test -f ../app/android/app/src/main/jniLibs/arm64-v8a/libcrodef_ffi.so
+          test -f ../app/android/app/src/main/jniLibs/x86_64/libcrodef_ffi.so
+
+      - name: Upload Android jniLibs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-ffi-android
+          path: app/android/app/src/main/jniLibs
+          if-no-files-found: error
+
+  flutter-check:
+    name: Flutter Analyze & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run Flutter unit and widget tests
+        run: flutter test
+
+  flutter-build-linux:
+    name: Flutter Release (Linux)
+    needs: [rust-linux, flutter-check]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GTK build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            clang \
+            cmake \
+            ninja-build \
+            pkg-config \
+            libgtk-3-dev \
+            liblzma-dev \
+            libayatana-appindicator3-dev
+
+      - name: Download Linux FFI library
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-ffi-linux
+          path: core/target/release
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Build Linux release bundle
+        run: |
+          flutter build linux --release
+          mkdir -p build/linux/x64/release/bundle/lib
+          cp -f ../core/target/release/libcrodef_ffi.so build/linux/x64/release/bundle/lib/libcrodef_ffi.so
+          mkdir -p dist
+          tar -C build/linux/x64/release -czf dist/crodef-linux-x64.tar.gz --transform='s,^bundle,crodef,' bundle
+
+      - name: Upload Linux release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-linux-release
+          path: app/dist/crodef-linux-x64.tar.gz
+          if-no-files-found: error
+
+  flutter-build-windows:
+    name: Flutter Release (Windows)
+    needs: [rust-windows, flutter-check]
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Windows FFI library
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-ffi-windows
+          path: core/target/release
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Build Windows release bundle
+        shell: pwsh
+        run: |
+          flutter build windows --release
+          Copy-Item -Force ..\core\target\release\crodef_ffi.dll build\windows\x64\runner\Release\crodef_ffi.dll
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\crodef-windows-x64.zip -Force
+
+      - name: Upload Windows release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-windows-release
+          path: app/dist/crodef-windows-x64.zip
+          if-no-files-found: error
+
+  flutter-build-android:
+    name: Flutter Release (Android APK)
+    needs: [rust-android, flutter-check]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Download Android jniLibs
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-ffi-android
+          path: app/android/app/src/main/jniLibs
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Build Android release APK
+        run: |
+          flutter build apk --release
+          mkdir -p dist
+          cp -f build/app/outputs/flutter-apk/app-release.apk dist/crodef-android.apk
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-android-release
+          path: app/dist/crodef-android.apk
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release (3-OS Direct Downloads)
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [flutter-build-linux, flutter-build-windows, flutter-build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Linux release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-linux-release
+          path: release-assets
+
+      - name: Download Windows release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-windows-release
+          path: release-assets
+
+      - name: Download Android release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-android-release
+          path: release-assets
+
+      - name: Verify artifacts and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          for f in crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk; do
+            test -s "release-assets/$f"
+          done
+          cd release-assets
+          sha256sum crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          TAG="${GITHUB_REF_NAME}"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          cat > "${NOTES_FILE}" <<'EOF'
+          ## Crodef __TAG__ — 3-OS Direct Downloads
+
+          - **Linux (x64):** [crodef-linux-x64.tar.gz](https://github.com/__REPO__/releases/download/__TAG__/crodef-linux-x64.tar.gz)
+          - **Windows (x64):** [crodef-windows-x64.zip](https://github.com/__REPO__/releases/download/__TAG__/crodef-windows-x64.zip)
+          - **Android (APK, arm64-v8a & x86_64):** [crodef-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-android.apk)
+          - **Checksums:** [SHA256SUMS.txt](https://github.com/__REPO__/releases/download/__TAG__/SHA256SUMS.txt)
+
+          ### Quick Usage Notes
+          - **Linux:** Ensure `fuse3` (`fusermount3` and `/dev/fuse`) is installed on your system. Extract `crodef-linux-x64.tar.gz` and run `./crodef/crodef`. Mounts appear at `~/Crodef/<DeviceName>`.
+          - **Windows:** Install [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases) before launching `crodef.exe` from the extracted `crodef-windows-x64.zip` folder. Remote shares integrate at `\\crodef\<DeviceName>`.
+          - **Android:** Install `crodef-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
+          EOF
+          sed -i "s|__TAG__|${TAG}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"
+
+          ASSETS=(
+            "release-assets/crodef-linux-x64.tar.gz"
+            "release-assets/crodef-windows-x64.zip"
+            "release-assets/crodef-android.apk"
+            "release-assets/SHA256SUMS.txt"
+          )
+
+          if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" -R "${REPO}" --clobber "${ASSETS[@]}"
+            gh release edit "${TAG}" -R "${REPO}" --title "Crodef ${TAG}" --notes-file "${NOTES_FILE}" --latest
+          else
+            gh release create "${TAG}" -R "${REPO}" --verify-tag --title "Crodef ${TAG}" --notes-file "${NOTES_FILE}" "${ASSETS[@]}"
+          fi

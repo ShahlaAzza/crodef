@@ -1,0 +1,20 @@
+[package]
+name = "crodef-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Virtual filesystem sandbox, ACL enforcement, and symlink-safe path canonicalization."
+
+[dependencies]
+crodef-types.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true
+uuid.workspace = true
+tracing.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true

@@ -1,0 +1,623 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+
+import '../models/models.dart';
+import '../services/crodef_backend.dart';
+import '../services/platform_bridge.dart';
+import '../services/tray_service.dart';
+
+/// Reactive application controller bridging [CrodefBackend], [PlatformBridge],
+/// and [TrayService].
+class CrodefController extends ChangeNotifier {
+  CrodefController({
+    required this.backend,
+    PlatformBridge? platform,
+    this.trayService,
+    this.pollInterval = const Duration(seconds: 2),
+  }) : platform = platform ?? PlatformBridge.forCurrentPlatform();
+
+  final CrodefBackend backend;
+  final PlatformBridge platform;
+  final TrayService? trayService;
+  final Duration pollInterval;
+
+  CrodefState? _state;
+  DesktopEnvStatus? _desktopEnv;
+  bool _loading = false;
+  bool _busy = false;
+  String? _errorMessage;
+  String? _statusMessage;
+
+  bool _hasAllFilesAccess = false;
+  int _androidIdleTimeoutMinutes = 15;
+
+  PairingQrSession? _activeQr;
+  int _qrSecondsRemaining = 0;
+  PairingSasSession? _activeSas;
+  final Set<String> _dismissedSasSessions = {};
+
+  Timer? _pollTimer;
+  Timer? _qrTimer;
+  bool _disposed = false;
+
+  CrodefState? get state => _state;
+  DesktopEnvStatus? get desktopEnv => _desktopEnv;
+  bool get loading => _loading;
+  bool get busy => _busy;
+  String? get errorMessage => _errorMessage;
+  String? get statusMessage => _statusMessage;
+
+  bool get hasAllFilesAccess => _hasAllFilesAccess;
+  int get androidIdleTimeoutMinutes => _androidIdleTimeoutMinutes;
+
+  PairingQrSession? get activeQr => _activeQr;
+  int get qrSecondsRemaining => _qrSecondsRemaining;
+  PairingSasSession? get activeSas => _activeSas;
+
+  List<PendingSasPrompt> get pendingSasPrompts {
+    final list = _state?.pendingSas ?? const <PendingSasPrompt>[];
+    return list
+        .where((p) => !_dismissedSasSessions.contains(p.sessionId))
+        .toList(growable: false);
+  }
+
+  /// First pending SAS prompt awaiting user confirmation, if any.
+  PendingSasPrompt? get currentPendingSas =>
+      pendingSasPrompts.isEmpty ? null : pendingSasPrompts.first;
+
+  void clearMessages() {
+    _errorMessage = null;
+    _statusMessage = null;
+    _notify();
+  }
+
+  /// Initializes the Crodef node, platform bridges, and optional background polling.
+  Future<void> initialize({
+    CrodefInitConfig config = const CrodefInitConfig(),
+    bool startPolling = true,
+  }) async {
+    _loading = true;
+    _errorMessage = null;
+    _notify();
+
+    try {
+      // On Android, initialize via MainActivity first so Kotlin passes context.filesDir
+      // and registers SafStorageBridge before Dart attaches to the singleton.
+      if (platform.isAndroid) {
+        final rawState = await platform.initNode();
+        if (rawState != null && rawState.isNotEmpty) {
+          final res = CrodefResult.fromEnvelopeMap<CrodefState>(
+            jsonDecode(rawState),
+            (d) => CrodefState.fromJson(asJsonMap(d)),
+          );
+          if (res.isOk) {
+            _state = res.dataOrNull;
+          }
+        }
+        _hasAllFilesAccess = await platform.hasAllFilesAccess();
+        await platform.startDiscovery();
+      }
+
+      if (_state == null) {
+        final res = await backend.init(config);
+        _applyResult(res, (s) => _state = s);
+      } else {
+        await refreshState(silent: true);
+      }
+
+      if (platform.isDesktop) {
+        final envRes = await backend.desktopEnvStatus();
+        if (envRes.isOk) _desktopEnv = envRes.dataOrNull;
+        await _initTray();
+      }
+
+      if (startPolling && !_disposed) {
+        _pollTimer?.cancel();
+        _pollTimer = Timer.periodic(pollInterval, (_) {
+          unawaited(refreshState(silent: true));
+        });
+      }
+    } catch (e) {
+      _errorMessage = e.toString();
+    } finally {
+      _loading = false;
+      _notify();
+    }
+  }
+
+  Future<void> _initTray() async {
+    final tray = trayService;
+    if (tray == null) return;
+    tray.onToggleHost = toggleHostSharing;
+    tray.onOpenMountRoot = () async {
+      await openMountRoot();
+    };
+    tray.onQuit = shutdown;
+    await tray.initialize(
+      hostRunning: _state?.hostRunning ?? false,
+      connectedCount: _onlineTrustedCount(),
+      mountRootLabel: platform.mountRoot,
+      isWindows: platform.platform == CrodefPlatform.windows || Platform.isWindows,
+    );
+  }
+
+  int _onlineTrustedCount() {
+    final st = _state;
+    if (st == null) return 0;
+    return st.activeTrustedDevices
+        .where((d) => st.isDeviceOnline(d.id))
+        .length;
+  }
+
+  Future<void> _syncTray() async {
+    final tray = trayService;
+    final st = _state;
+    if (tray == null || st == null) return;
+    await tray.updateStatus(
+      hostRunning: st.hostRunning,
+      connectedCount: _onlineTrustedCount(),
+      mountRootLabel: platform.mountRoot,
+    );
+  }
+
+  /// Refreshes the full node state snapshot from the backend.
+  Future<void> refreshState({bool silent = false}) async {
+    if (_disposed) return;
+    final res = await backend.getState();
+    if (res.isOk) {
+      _state = res.dataOrNull;
+      _syncActiveQrWithSnapshot();
+      await _syncTray();
+      _notify();
+    } else if (!silent) {
+      _errorMessage = res.errorOrNull?.message;
+      _notify();
+    }
+  }
+
+  void _syncActiveQrWithSnapshot() {
+    final st = _state;
+    final qr = _activeQr;
+    if (st == null || qr == null) return;
+    if (st.activePairing?.sessionId != qr.sessionId &&
+        st.lastPairingOutcome?.sessionId == qr.sessionId) {
+      _qrTimer?.cancel();
+      _qrSecondsRemaining = 0;
+      if (st.lastPairingOutcome?.success == true) {
+        final name = st.lastPairingOutcome?.device?.name ?? 'device';
+        _statusMessage = 'Paired with $name';
+        _activeQr = null;
+      }
+    }
+  }
+
+  Future<bool> setDeviceName(String name) async {
+    final trimmed = name.trim();
+    if (trimmed.isEmpty) {
+      _errorMessage = 'Device name cannot be empty';
+      _notify();
+      return false;
+    }
+    return _runBusy(() async {
+      final res = await backend.setDeviceName(trimmed);
+      final ok = _applyResult(res, (s) => _state = s);
+      if (ok) _statusMessage = 'Device name updated to "$trimmed"';
+      return ok;
+    });
+  }
+
+  Future<bool> toggleHostSharing(bool enable) => _runBusy(() async {
+        if (enable) {
+          final res = await backend.startHost();
+          if (!res.isOk) {
+            _errorMessage = res.errorOrNull?.message;
+            return false;
+          }
+          if (platform.isAndroid) {
+            await platform.startHostService(
+              idleTimeoutMs: _androidIdleTimeoutMinutes * 60 * 1000,
+            );
+          }
+          await refreshState(silent: true);
+          _statusMessage = 'Host sharing started';
+          return true;
+        } else {
+          final res = await backend.stopHost();
+          if (!res.isOk) {
+            _errorMessage = res.errorOrNull?.message;
+            return false;
+          }
+          if (platform.isAndroid) {
+            await platform.stopHostService();
+          }
+          await refreshState(silent: true);
+          _statusMessage = 'Host sharing stopped';
+          return true;
+        }
+      });
+
+  Future<void> setAndroidIdleTimeoutMinutes(int minutes) async {
+    _androidIdleTimeoutMinutes = minutes < 0 ? 0 : minutes;
+    _notify();
+    if (platform.isAndroid && (_state?.hostRunning ?? false)) {
+      await platform.startHostService(
+        idleTimeoutMs: _androidIdleTimeoutMinutes * 60 * 1000,
+      );
+    }
+  }
+
+  Future<void> refreshAllFilesAccess() async {
+    if (!platform.isAndroid) return;
+    _hasAllFilesAccess = await platform.hasAllFilesAccess();
+    _notify();
+  }
+
+  Future<bool> requestAllFilesAccess() async {
+    if (!platform.isAndroid) return false;
+    try {
+      final granted = await platform.requestAllFilesAccess();
+      _hasAllFilesAccess = granted;
+      _statusMessage = granted
+          ? 'All Files Access enabled (POSIX mode available)'
+          : 'SAF remains active (All Files Access not granted)';
+      _notify();
+      return granted;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _notify();
+      return false;
+    }
+  }
+
+  /// Opens the native folder picker (SAF on Android; GTK/Win32 on Desktop) and shares it.
+  Future<SharedFolder?> pickAndAddShare({
+    String? customAlias,
+    AccessLevel defaultAccess = AccessLevel.none,
+    bool preferPosixWhenGranted = true,
+  }) async {
+    PickedFolder? picked;
+    try {
+      picked = await platform.pickFolder();
+    } catch (e) {
+      _errorMessage = e.toString();
+      _notify();
+      return null;
+    }
+    if (picked == null) return null;
+
+    final alias = (customAlias != null && customAlias.trim().isNotEmpty)
+        ? customAlias.trim()
+        : picked.displayName;
+    final usePosix = picked.path != null &&
+        (!platform.isAndroid ||
+            (_hasAllFilesAccess && preferPosixWhenGranted));
+
+    return addShare(
+      NewShareRequest(
+        name: alias,
+        path: usePosix ? picked.path : null,
+        treeUri: usePosix ? null : picked.treeUri,
+        defaultAccess: defaultAccess,
+      ),
+    );
+  }
+
+  Future<SharedFolder?> addShare(NewShareRequest request) async {
+    SharedFolder? created;
+    await _runBusy(() async {
+      final res = await backend.addShare(request);
+      if (res.isOk) {
+        created = res.dataOrNull;
+        await refreshState(silent: true);
+        _statusMessage = 'Added share "${created!.name}"';
+        return true;
+      }
+      _errorMessage = res.errorOrNull?.message;
+      return false;
+    });
+    return created;
+  }
+
+  Future<bool> renameShare(SharedFolder share, String newAlias) async {
+    final trimmed = newAlias.trim();
+    if (trimmed.isEmpty) {
+      _errorMessage = 'Share alias cannot be empty';
+      _notify();
+      return false;
+    }
+    return _runBusy(() async {
+      final res = await backend.updateShare(share.copyWith(name: trimmed));
+      if (!res.isOk) {
+        _errorMessage = res.errorOrNull?.message;
+        return false;
+      }
+      await refreshState(silent: true);
+      _statusMessage = 'Renamed share to "$trimmed"';
+      return true;
+    });
+  }
+
+  Future<bool> toggleShareEnabled(SharedFolder share, bool enabled) =>
+      _runBusy(() async {
+        final res = await backend.updateShare(share.copyWith(enabled: enabled));
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        return true;
+      });
+
+  Future<bool> setShareAccess(
+    String shareId,
+    String? deviceId,
+    AccessLevel level,
+  ) =>
+      _runBusy(() async {
+        final res = await backend.setShareAccess(shareId, deviceId, level);
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        return true;
+      });
+
+  Future<bool> removeShare(String shareId) => _runBusy(() async {
+        final res = await backend.removeShare(shareId);
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        _statusMessage = 'Removed shared folder';
+        return true;
+      });
+
+  // ---- Pairing --------------------------------------------------------------
+
+  Future<PairingQrSession?> startQrPairing({int port = 0}) async {
+    PairingQrSession? session;
+    await _runBusy(() async {
+      final res = await backend.startQrPairing(port: port);
+      if (res.isOk) {
+        session = res.dataOrNull;
+        _activeQr = session;
+        _startQrCountdown(session!.expiresAtUnix);
+        await refreshState(silent: true);
+        return true;
+      }
+      _errorMessage = res.errorOrNull?.message;
+      return false;
+    });
+    return session;
+  }
+
+  void _startQrCountdown(int expiresAtUnix) {
+    _qrTimer?.cancel();
+    void updateRemaining() {
+      final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final rem = expiresAtUnix - now;
+      _qrSecondsRemaining = rem > 0 ? rem : 0;
+      if (_qrSecondsRemaining == 0) {
+        _qrTimer?.cancel();
+      }
+    }
+
+    updateRemaining();
+    _qrTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (_disposed) return;
+      updateRemaining();
+      _notify();
+    });
+  }
+
+  Future<TrustedDevice?> joinQrPairing(String qrUri) async {
+    final trimmed = qrUri.trim();
+    if (trimmed.isEmpty) {
+      _errorMessage = 'Enter or scan a crodef://pair?... URI';
+      _notify();
+      return null;
+    }
+    TrustedDevice? paired;
+    await _runBusy(() async {
+      final res = await backend.joinQrPairing(trimmed);
+      if (res.isOk) {
+        paired = res.dataOrNull;
+        await refreshState(silent: true);
+        _statusMessage = 'Paired with ${paired!.name}';
+        return true;
+      }
+      _errorMessage = res.errorOrNull?.message;
+      return false;
+    });
+    return paired;
+  }
+
+  Future<PairingSasSession?> startSasListen() =>
+      _startSas(const SasTarget.listen());
+
+  Future<PairingSasSession?> connectSasPeer(DiscoveredPeer peer) =>
+      _startSas(SasTarget.device(peer.deviceId, port: peer.pairPort));
+
+  Future<PairingSasSession?> connectSasAddress(String ip, int port) =>
+      _startSas(SasTarget.address(ip.trim(), port));
+
+  Future<PairingSasSession?> _startSas(SasTarget target) async {
+    PairingSasSession? session;
+    await _runBusy(() async {
+      final res = await backend.startSasPairing(target);
+      if (res.isOk) {
+        session = res.dataOrNull;
+        _activeSas = session;
+        await refreshState(silent: true);
+        return true;
+      }
+      _errorMessage = res.errorOrNull?.message;
+      return false;
+    });
+    return session;
+  }
+
+  Future<bool> approveSas(String sessionId, bool approve) =>
+      _runBusy(() async {
+        final res = await backend.approveSasPairing(sessionId, approve);
+        _dismissedSasSessions.add(sessionId);
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          await refreshState(silent: true);
+          return false;
+        }
+        await refreshState(silent: true);
+        _statusMessage =
+            approve ? 'SAS approved — pairing complete' : 'SAS rejected';
+        return true;
+      });
+
+  // ---- Devices & Mounts -----------------------------------------------------
+
+  Future<MountInfo?> mountDevice(
+    String deviceId, {
+    MountOptions? options,
+  }) async {
+    MountInfo? mount;
+    await _runBusy(() async {
+      final res = await backend.mountDevice(deviceId, options);
+      if (res.isOk) {
+        mount = res.dataOrNull;
+        await refreshState(silent: true);
+        _statusMessage = 'Mounted at ${mount!.location}';
+        return true;
+      }
+      _errorMessage = res.errorOrNull?.message;
+      return false;
+    });
+    return mount;
+  }
+
+  Future<bool> unmountDevice(String deviceId) => _runBusy(() async {
+        final res = await backend.unmountDevice(deviceId);
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        _statusMessage = 'Device unmounted';
+        return true;
+      });
+
+  /// Opens [device] in the OS native file explorer (auto-mounting on Desktop if needed).
+  Future<bool> openDeviceFiles(TrustedDevice device) => _runBusy(() async {
+        String? location = _state?.mountFor(device.id)?.location;
+        if (platform.supportsDesktopMounts) {
+          final existing = _state?.mountFor(device.id);
+          if (existing == null || !existing.mounted) {
+            final res = await backend.mountDevice(device.id);
+            if (!res.isOk) {
+              _errorMessage = res.errorOrNull?.message;
+              return false;
+            }
+            location = res.dataOrNull?.location;
+            await refreshState(silent: true);
+          }
+        }
+        final ok = await platform.openDeviceFiles(
+          deviceId: device.id,
+          deviceName: device.name,
+          mountLocation: location,
+        );
+        if (!ok) {
+          _errorMessage =
+              'Could not launch ${platform.fileManagerName} for ${device.name}';
+        }
+        return ok;
+      });
+
+  Future<bool> openMountRoot() async {
+    try {
+      final ok = await platform.openMountRoot();
+      if (!ok) {
+        _errorMessage = 'Could not open ${platform.mountRoot}';
+        _notify();
+      }
+      return ok;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _notify();
+      return false;
+    }
+  }
+
+  Future<bool> revokeDevice(String deviceId) => _runBusy(() async {
+        final res = await backend.revokeDevice(deviceId);
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        _statusMessage = 'Device trust revoked';
+        return true;
+      });
+
+  Future<bool> applyWindowsFirewallRule() async {
+    final cmd = _desktopEnv?.firewallRuleCommand ?? '';
+    final ok = await platform.launchFirewallHelper(cmd);
+    if (!ok) {
+      _errorMessage = 'Could not launch elevated firewall helper';
+      _notify();
+    }
+    return ok;
+  }
+
+  Future<void> shutdown() async {
+    _pollTimer?.cancel();
+    _qrTimer?.cancel();
+    if (platform.isAndroid) {
+      try {
+        await platform.stopDiscovery();
+      } catch (_) {}
+    }
+    await trayService?.dispose();
+    await backend.shutdown();
+  }
+
+  Future<bool> _runBusy(Future<bool> Function() action) async {
+    _busy = true;
+    _errorMessage = null;
+    _statusMessage = null;
+    _notify();
+    try {
+      return await action();
+    } catch (e) {
+      _errorMessage = e.toString();
+      return false;
+    } finally {
+      _busy = false;
+      _notify();
+    }
+  }
+
+  bool _applyResult<T>(CrodefResult<T> res, void Function(T) onOk) {
+    if (res.isOk) {
+      onOk(res.valueOrThrow);
+      return true;
+    }
+    _errorMessage = res.errorOrNull?.message;
+    return false;
+  }
+
+  void _notify() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _pollTimer?.cancel();
+    _qrTimer?.cancel();
+    super.dispose();
+  }
+}

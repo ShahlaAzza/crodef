@@ -1,0 +1,22 @@
+[package]
+name = "crodef-win-winfsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Windows WinFsp network filesystem adapter for Crodef."
+
+[dependencies]
+crodef-types.workspace = true
+crodef-client.workspace = true
+crodef-vfs.workspace = true
+serde.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winfsp.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+serde_json.workspace = true

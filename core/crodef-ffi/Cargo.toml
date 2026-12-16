@@ -1,0 +1,33 @@
+[package]
+name = "crodef-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "C ABI (dart:ffi) and Android JNI bindings for Crodef."
+
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[dependencies]
+crodef-types.workspace = true
+crodef-crypto.workspace = true
+crodef-vfs.workspace = true
+crodef-protocol.workspace = true
+crodef-client.workspace = true
+crodef-linux-fuse.workspace = true
+crodef-win-winfsp.workspace = true
+tokio.workspace = true
+async-trait.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+libc.workspace = true
+dirs.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -1,0 +1,68 @@
+[workspace]
+resolver = "2"
+members = [
+    "crodef-types",
+    "crodef-crypto",
+    "crodef-vfs",
+    "crodef-protocol",
+    "crodef-client",
+    "crodef-linux-fuse",
+    "crodef-win-winfsp",
+    "crodef-cli",
+    "crodef-ffi",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["Crodef Contributors"]
+
+[workspace.dependencies]
+# Internal workspace crates
+crodef-types = { path = "crodef-types" }
+crodef-crypto = { path = "crodef-crypto" }
+crodef-vfs = { path = "crodef-vfs" }
+crodef-protocol = { path = "crodef-protocol" }
+crodef-client = { path = "crodef-client" }
+crodef-linux-fuse = { path = "crodef-linux-fuse" }
+crodef-win-winfsp = { path = "crodef-win-winfsp" }
+
+# Async runtime & core utilities
+tokio = { version = "1.54.2", features = ["full"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+thiserror = "2.0.21"
+async-trait = "0.1.92"
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter", "fmt"] }
+bytes = "1.12.2"
+futures-util = "0.3.34"
+uuid = { version = "1.29.3", features = ["v4", "serde"] }
+url = "2.5.9"
+hex = "0.4.3"
+base64 = "0.23.1"
+clap = { version = "4.6.10", features = ["derive"] }
+libc = "0.2.191"
+dirs = "7.0.0"
+subtle = "2.6.1"
+tempfile = "3.27.0"
+
+# Pure-Rust SSH2/SFTP & mDNS discovery (uses `ring` instead of `aws-lc-rs` so no cmake/libssl-dev is required)
+russh = { version = "0.66.2", default-features = false, features = ["ring", "flate2", "cipher-aes-gcm", "cipher-aes-ctr", "cipher-aes-cbc", "kex-dh", "kex-ecdh", "key-ecdsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4.0.0"
+mdns-sd = "0.23.0"
+
+# Pure-Rust cryptography
+ed25519-dalek = { version = "3.0.0", features = ["rand_core", "pkcs8", "zeroize", "serde"] }
+x25519-dalek = { version = "3.0.0", features = ["static_secrets", "reusable_secrets", "zeroize", "serde", "getrandom"] }
+hkdf = "0.13.0"
+sha2 = "0.11.3"
+rand = "0.10.5"
+zeroize = { version = "1.9.2", features = ["derive"] }
+hmac = "0.13.0"
+
+# Platform-native filesystem & FFI bindings
+fuse3 = { version = "0.10.0", features = ["tokio-runtime", "unprivileged"] }
+winfsp = "0.13.3"
+jni = "0.22.5"

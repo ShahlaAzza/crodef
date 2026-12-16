@@ -1,0 +1,27 @@
+[package]
+name = "crodef-linux-fuse"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Linux pure-Rust FUSE3 mount adapter for Crodef."
+
+[dependencies]
+crodef-types.workspace = true
+dirs.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+crodef-client.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+fuse3.workspace = true
+futures-util.workspace = true
+libc.workspace = true
+bytes.workspace = true
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+async-trait.workspace = true
+crodef-crypto.workspace = true
+crodef-vfs.workspace = true
+crodef-protocol.workspace = true
+tempfile.workspace = true

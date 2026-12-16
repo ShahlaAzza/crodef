@@ -1,0 +1,450 @@
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../models/models.dart';
+import '../services/platform_bridge.dart';
+import '../state/crodef_controller.dart';
+import '../widgets/os_icon.dart';
+
+/// Screen 4: Device name, host toggle, Android idle auto-stop & optional All Files
+/// Access, trusted device revocation, and Linux FUSE3 / Windows WinFsp status cards.
+class SettingsScreen extends StatefulWidget {
+  const SettingsScreen({super.key, required this.controller});
+
+  final CrodefController controller;
+
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
+  final _nameController = TextEditingController();
+  String? _lastSyncedName;
+
+  @override
+  void dispose() {
+    _nameController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final state = ctrl.state;
+    if (state != null && _lastSyncedName != state.deviceName) {
+      _lastSyncedName = state.deviceName;
+      _nameController.text = state.deviceName;
+    }
+
+    final env = ctrl.desktopEnv;
+    final plat = ctrl.platform.platform;
+    final showLinuxCard =
+        plat == CrodefPlatform.linux || (env?.os == 'linux') || plat == CrodefPlatform.other;
+    final showWindowsCard =
+        plat == CrodefPlatform.windows || (env?.os == 'windows') || plat == CrodefPlatform.other;
+
+    return ListView(
+      key: const Key('settings_list'),
+      padding: const EdgeInsets.fromLTRB(16, 12, 16, 32),
+      children: [
+        _buildIdentitySection(context, ctrl, state),
+        const SizedBox(height: 12),
+        _buildHostSection(context, ctrl, state),
+        if (ctrl.platform.isAndroid) ...[
+          const SizedBox(height: 12),
+          _buildAndroidStorageCard(context, ctrl),
+        ],
+        const SizedBox(height: 12),
+        _buildTrustedRevokeCard(context, ctrl, state),
+        if (showLinuxCard) ...[
+          const SizedBox(height: 12),
+          _buildLinuxFuseCard(context, ctrl, env),
+        ],
+        if (showWindowsCard) ...[
+          const SizedBox(height: 12),
+          _buildWindowsWinFspCard(context, ctrl, env),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildIdentitySection(
+    BuildContext context,
+    CrodefController ctrl,
+    CrodefState? state,
+  ) {
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Device Identity',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                Expanded(
+                  child: TextField(
+                    key: const Key('device_name_field'),
+                    controller: _nameController,
+                    decoration: const InputDecoration(
+                      labelText: 'Device Name',
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  key: const Key('save_device_name_button'),
+                  onPressed: ctrl.busy
+                      ? null
+                      : () => ctrl.setDeviceName(_nameController.text),
+                  child: const Text('Save'),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Fingerprint: ${state?.fingerprint ?? '—'}',
+              style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+            ),
+            Text(
+              'Device ID: ${state?.deviceId ?? '—'}',
+              style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHostSection(
+    BuildContext context,
+    CrodefController ctrl,
+    CrodefState? state,
+  ) {
+    final hostRunning = state?.hostRunning ?? false;
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Host Sharing & Service',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            SwitchListTile(
+              key: const Key('settings_host_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Host Sharing'),
+              subtitle: Text(
+                hostRunning
+                    ? 'Listening on port ${state?.sftpPort ?? 22440}'
+                    : 'Stopped — local shares are not advertised',
+              ),
+              value: hostRunning,
+              onChanged: ctrl.busy ? null : ctrl.toggleHostSharing,
+            ),
+            if (ctrl.platform.isAndroid) ...[
+              const Divider(),
+              Row(
+                children: [
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Android Idle Auto-Stop'),
+                        Text(
+                          'Stops ForegroundService when no peers are active.',
+                          style: TextStyle(fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  DropdownButton<int>(
+                    key: const Key('android_idle_dropdown'),
+                    value: ctrl.androidIdleTimeoutMinutes,
+                    items: const [
+                      DropdownMenuItem(value: 0, child: Text('Never')),
+                      DropdownMenuItem(value: 5, child: Text('5 min')),
+                      DropdownMenuItem(value: 15, child: Text('15 min')),
+                      DropdownMenuItem(value: 30, child: Text('30 min')),
+                      DropdownMenuItem(value: 60, child: Text('60 min')),
+                    ],
+                    onChanged: (v) {
+                      if (v != null) ctrl.setAndroidIdleTimeoutMinutes(v);
+                    },
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidStorageCard(
+    BuildContext context,
+    CrodefController ctrl,
+  ) {
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Android Storage Mode',
+              style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              'SAF (Storage Access Framework) is the default mode and works '
+              'without special permissions. All Files Access is optional for '
+              'direct POSIX I/O.',
+            ),
+            SwitchListTile(
+              key: const Key('all_files_access_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('All Files Access (Optional POSIX Mode)'),
+              subtitle: Text(
+                ctrl.hasAllFilesAccess
+                    ? 'Granted — direct POSIX shares available'
+                    : 'Not granted — SAF default active',
+              ),
+              value: ctrl.hasAllFilesAccess,
+              onChanged: (_) => ctrl.requestAllFilesAccess(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTrustedRevokeCard(
+    BuildContext context,
+    CrodefController ctrl,
+    CrodefState? state,
+  ) {
+    final devices = state?.trustedDevices ?? const <TrustedDevice>[];
+    final theme = Theme.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Trusted Devices (${devices.length})',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (devices.isEmpty)
+              const Text('No trusted devices recorded.')
+            else
+              for (final dev in devices)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(iconForOs(dev.os)),
+                  title: Text(dev.name),
+                  subtitle: Text(
+                    dev.revoked
+                        ? 'Revoked • ${dev.fingerprint}'
+                        : dev.fingerprint,
+                  ),
+                  trailing: dev.revoked
+                      ? const Chip(label: Text('Revoked'))
+                      : OutlinedButton(
+                          key: Key('revoke_device_${dev.id}'),
+                          onPressed: ctrl.busy
+                              ? null
+                              : () => _confirmRevoke(context, ctrl, dev),
+                          child: const Text('Revoke'),
+                        ),
+                ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Future<void> _confirmRevoke(
+    BuildContext context,
+    CrodefController ctrl,
+    TrustedDevice dev,
+  ) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text('Revoke ${dev.name}?'),
+        content: const Text(
+          'This clears share ACLs for this device, disconnects active sessions, '
+          'and removes any active mount.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Revoke'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed == true) {
+      await ctrl.revokeDevice(dev.id);
+    }
+  }
+
+  Widget _buildLinuxFuseCard(
+    BuildContext context,
+    CrodefController ctrl,
+    DesktopEnvStatus? env,
+  ) {
+    final theme = Theme.of(context);
+    final devFuse = env?.devFuseAvailable ?? false;
+    final fm3 = env?.fusermount3Available ?? false;
+    return Card(
+      key: const Key('linux_fuse_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.terminal),
+                const SizedBox(width: 8),
+                Text(
+                  'Linux Mount Root & FUSE3',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text('Mount Root: ${ctrl.platform.mountRoot}/<DeviceName>'),
+            Text('/dev/fuse: ${devFuse ? 'Available' : 'Unavailable'}'),
+            Text(
+              'fusermount3: ${fm3 ? (env?.fusermount3Path ?? 'Available') : 'Missing'}',
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: ctrl.openMountRoot,
+              icon: const Icon(Icons.folder_open, size: 18),
+              label: const Text('Open ~/Crodef'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWindowsWinFspCard(
+    BuildContext context,
+    CrodefController ctrl,
+    DesktopEnvStatus? env,
+  ) {
+    final theme = Theme.of(context);
+    final installed = env?.winfspInstalled ?? false;
+    final fwCmd = env?.firewallRuleCommand ?? '';
+    return Card(
+      key: const Key('windows_winfsp_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                const Icon(Icons.desktop_windows),
+                const SizedBox(width: 8),
+                Text(
+                  'Windows WinFsp & Private Firewall',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            const Text(r'UNC Mount Root: \\crodef\<DeviceName>'),
+            Text(
+              installed
+                  ? 'WinFsp: Installed (${env?.winfspVersion ?? 'detected'})'
+                  : 'WinFsp: Not detected — required for Explorer drive mounts',
+            ),
+            if (fwCmd.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text(
+                'Private Profile Firewall Command:',
+                style: theme.textTheme.labelMedium,
+              ),
+              const SizedBox(height: 4),
+              SelectableText(
+                fwCmd,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  fontFamily: 'monospace',
+                ),
+              ),
+            ],
+            const SizedBox(height: 10),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              children: [
+                if (!installed)
+                  OutlinedButton.icon(
+                    onPressed: () => ctrl.platform.openWinFspDownload(),
+                    icon: const Icon(Icons.download, size: 18),
+                    label: const Text('Install WinFsp'),
+                  ),
+                if (fwCmd.isNotEmpty) ...[
+                  FilledButton.tonalIcon(
+                    key: const Key('apply_windows_firewall_button'),
+                    onPressed: ctrl.applyWindowsFirewallRule,
+                    icon: const Icon(Icons.shield, size: 18),
+                    label: const Text('Allow Private LAN Ports'),
+                  ),
+                  OutlinedButton.icon(
+                    onPressed: () async {
+                      await Clipboard.setData(ClipboardData(text: fwCmd));
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Firewall command copied'),
+                          ),
+                        );
+                      }
+                    },
+                    icon: const Icon(Icons.copy, size: 18),
+                    label: const Text('Copy Command'),
+                  ),
+                ],
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
