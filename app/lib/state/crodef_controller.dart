@@ -40,6 +40,9 @@ class CrodefController extends ChangeNotifier {
   int _qrSecondsRemaining = 0;
   PairingSasSession? _activeSas;
   final Set<String> _dismissedSasSessions = {};
+  final Set<String> _autoMountDeviceIds = {};
+  final Set<String> _autoMountingDeviceIds = {};
+  bool _autoMountPrefsLoaded = false;
 
   Timer? _pollTimer;
   Timer? _qrTimer;
@@ -60,6 +63,10 @@ class CrodefController extends ChangeNotifier {
   PairingQrSession? get activeQr => _activeQr;
   int get qrSecondsRemaining => _qrSecondsRemaining;
   PairingSasSession? get activeSas => _activeSas;
+
+  Set<String> get autoMountDeviceIds => Set.unmodifiable(_autoMountDeviceIds);
+  bool isAutoMountEnabled(String deviceId) =>
+      _autoMountDeviceIds.contains(deviceId);
 
   List<PendingSasPrompt> get pendingSasPrompts {
     final list = _state?.pendingSas ?? const <PendingSasPrompt>[];
@@ -112,14 +119,15 @@ class CrodefController extends ChangeNotifier {
         await refreshState(silent: true);
       }
 
+      await _loadAutoMountPrefsIfNeeded();
+
       if (platform.isDesktop) {
         final envRes = await backend.desktopEnvStatus();
         if (envRes.isOk) _desktopEnv = envRes.dataOrNull;
-        if (platform.platform == CrodefPlatform.linux) {
-          _backgroundServiceStatus =
-              await platform.getBackgroundServiceStatus();
-        }
+        _backgroundServiceStatus =
+            await platform.getBackgroundServiceStatus();
         await _initTray();
+        await _autoMountEligibleDevices();
       }
 
       if (startPolling && !_disposed) {
@@ -180,9 +188,88 @@ class CrodefController extends ChangeNotifier {
       _syncActiveQrWithSnapshot();
       await _syncTray();
       _notify();
+      await _autoMountEligibleDevices();
     } else if (!silent) {
       _errorMessage = res.errorOrNull?.message;
       _notify();
+    }
+  }
+
+  File? _autoMountPrefsFile() {
+    final dataDir = _state?.dataDir ?? '';
+    if (dataDir.isEmpty) return null;
+    final sep = Platform.pathSeparator;
+    return File('$dataDir${sep}ui_prefs.json');
+  }
+
+  Future<void> _loadAutoMountPrefsIfNeeded() async {
+    if (_autoMountPrefsLoaded) return;
+    _autoMountPrefsLoaded = true;
+    final file = _autoMountPrefsFile();
+    if (file == null) return;
+    try {
+      if (!await file.exists()) return;
+      final decoded = jsonDecode(await file.readAsString());
+      if (decoded is Map<String, dynamic>) {
+        final ids = decoded['auto_mount_device_ids'];
+        if (ids is List<Object?>) {
+          _autoMountDeviceIds
+            ..clear()
+            ..addAll(ids.whereType<String>());
+        }
+      }
+    } catch (_) {
+      // Degrade gracefully if preferences file is unreadable or corrupt.
+    }
+  }
+
+  Future<void> _saveAutoMountPrefs() async {
+    final file = _autoMountPrefsFile();
+    if (file == null) return;
+    try {
+      await file.parent.create(recursive: true);
+      final payload = jsonEncode({
+        'auto_mount_device_ids': _autoMountDeviceIds.toList()..sort(),
+      });
+      await file.writeAsString(payload);
+    } catch (_) {
+      // Degrade gracefully when dataDir is not writable (e.g. in tests).
+    }
+  }
+
+  /// Enables or disables automatic desktop mounting for [deviceId] when online.
+  Future<void> setAutoMountEnabled(String deviceId, bool enabled) async {
+    if (enabled) {
+      _autoMountDeviceIds.add(deviceId);
+    } else {
+      _autoMountDeviceIds.remove(deviceId);
+    }
+    await _saveAutoMountPrefs();
+    _notify();
+    if (enabled) {
+      await _autoMountEligibleDevices();
+    }
+  }
+
+  Future<void> _autoMountEligibleDevices() async {
+    if (_disposed || !platform.supportsDesktopMounts) return;
+    final st = _state;
+    if (st == null) return;
+    final toMount = <String>[];
+    for (final dev in st.activeTrustedDevices) {
+      if (!_autoMountDeviceIds.contains(dev.id)) continue;
+      if (!st.isDeviceOnline(dev.id)) continue;
+      if (st.mountFor(dev.id)?.mounted ?? false) continue;
+      if (_autoMountingDeviceIds.contains(dev.id)) continue;
+      _autoMountingDeviceIds.add(dev.id);
+      toMount.add(dev.id);
+    }
+    for (final id in toMount) {
+      try {
+        await mountDevice(id);
+      } finally {
+        _autoMountingDeviceIds.remove(id);
+      }
     }
   }
 
@@ -198,6 +285,7 @@ class CrodefController extends ChangeNotifier {
         final name = st.lastPairingOutcome?.device?.name ?? 'device';
         _statusMessage = 'Paired with $name';
         _activeQr = null;
+        unawaited(_restartBackgroundServiceIfActive());
       }
     }
   }
@@ -221,7 +309,7 @@ class CrodefController extends ChangeNotifier {
   }
 
   Future<void> refreshBackgroundServiceStatus() async {
-    if (platform.platform != CrodefPlatform.linux) return;
+    if (!platform.isDesktop) return;
     _backgroundServiceStatus = await platform.getBackgroundServiceStatus();
     _notify();
   }
@@ -235,8 +323,9 @@ class CrodefController extends ChangeNotifier {
   }
 
   Future<bool> toggleBackgroundService(bool enable) => _runBusy(() async {
-        if (platform.platform != CrodefPlatform.linux) return false;
-        if (enable && (_state?.hostRunning ?? false)) {
+        if (!platform.isDesktop) return false;
+        final isLinux = platform.platform == CrodefPlatform.linux;
+        if (isLinux && enable && (_state?.hostRunning ?? false)) {
           // Release the SFTP port from the in-process GUI host before starting crodef.service.
           await backend.stopHost();
         }
@@ -244,13 +333,23 @@ class CrodefController extends ChangeNotifier {
         _backgroundServiceStatus = await platform.getBackgroundServiceStatus();
         await refreshState(silent: true);
         if (ok) {
-          _statusMessage = enable
-              ? 'Background service enabled (starts automatically at boot)'
-              : 'Background service disabled';
+          if (isLinux) {
+            _statusMessage = enable
+                ? 'Background service enabled (starts automatically at boot)'
+                : 'Background service disabled';
+          } else {
+            _statusMessage = enable
+                ? 'Start with Windows enabled'
+                : 'Start with Windows disabled';
+          }
         } else {
-          _errorMessage = enable
-              ? 'Failed to enable crodef.service (ensure the .deb package is installed)'
-              : 'Failed to disable crodef.service';
+          if (isLinux) {
+            _errorMessage = enable
+                ? 'Failed to enable crodef.service (ensure the .deb package is installed)'
+                : 'Failed to disable crodef.service';
+          } else {
+            _errorMessage = 'Failed to update Windows startup entry';
+          }
         }
         return ok;
       });
@@ -486,6 +585,7 @@ class CrodefController extends ChangeNotifier {
       if (res.isOk) {
         paired = res.dataOrNull;
         await refreshState(silent: true);
+        await _restartBackgroundServiceIfActive();
         _statusMessage = 'Paired with ${paired!.name}';
         return true;
       }
@@ -530,6 +630,9 @@ class CrodefController extends ChangeNotifier {
           return false;
         }
         await refreshState(silent: true);
+        if (approve) {
+          await _restartBackgroundServiceIfActive();
+        }
         _statusMessage =
             approve ? 'SAS approved — pairing complete' : 'SAS rejected';
         return true;
@@ -615,8 +718,26 @@ class CrodefController extends ChangeNotifier {
           _errorMessage = res.errorOrNull?.message;
           return false;
         }
+        if (_autoMountDeviceIds.remove(deviceId)) {
+          await _saveAutoMountPrefs();
+        }
         await refreshState(silent: true);
+        await _restartBackgroundServiceIfActive();
         _statusMessage = 'Device trust revoked';
+        return true;
+      });
+
+  Future<bool> disconnectPeer(String deviceId) => _runBusy(() async {
+        final res = await backend.disconnectPeer(deviceId);
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        final count = res.dataOrNull ?? 0;
+        _statusMessage = count > 0
+            ? 'Disconnected $count active session${count == 1 ? '' : 's'}'
+            : 'No active sessions for this device';
         return true;
       });
 

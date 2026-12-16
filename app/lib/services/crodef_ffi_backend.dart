@@ -116,6 +116,8 @@ class CrodefNativeBindings {
         ),
         revokeDevice =
             lib.lookupFunction<CrodefStr1Native, CrodefStr1Dart>('crodef_revoke_device'),
+        disconnectPeer =
+            lib.lookupFunction<CrodefStr1Native, CrodefStr1Dart>('crodef_disconnect_peer'),
         mountDevice =
             lib.lookupFunction<CrodefStr2Native, CrodefStr2Dart>('crodef_mount_device'),
         unmountDevice =
@@ -144,7 +146,7 @@ class CrodefNativeBindings {
         );
 
   /// Number of C ABI symbols bound by this class (lifecycle .. memory management).
-  static const int symbolCount = 30;
+  static const int symbolCount = 31;
 
   // Lifecycle & state
   final CrodefStr1Dart init;
@@ -168,6 +170,7 @@ class CrodefNativeBindings {
   final CrodefStr1Dart removeDiscoveredPeer;
   final CrodefNoArgDart listTrustedDevices;
   final CrodefStr1Dart revokeDevice;
+  final CrodefStr1Dart disconnectPeer;
   // Desktop mounts
   final CrodefStr2Dart mountDevice;
   final CrodefStr1Dart unmountDevice;
@@ -474,6 +477,15 @@ class CrodefFfiBackend extends CrodefBackend {
   Future<CrodefResult<bool>> revokeDevice(String deviceId) => _call(
         (b) => b.callWithStrings([deviceId], (p) => b.revokeDevice(p[0])),
         _flag('revoked'),
+      );
+
+  @override
+  bool get supportsDisconnectPeer => true;
+
+  @override
+  Future<CrodefResult<int>> disconnectPeer(String deviceId) => _call(
+        (b) => b.callWithStrings([deviceId], (p) => b.disconnectPeer(p[0])),
+        (d) => jsonInt(asJsonMap(d), 'disconnected'),
       );
 
   // ---- Desktop mounts -------------------------------------------------------

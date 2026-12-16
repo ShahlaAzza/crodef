@@ -612,6 +612,36 @@ impl MdnsDiscoveryService {
         Ok(())
     }
 
+    /// Updates the advertised device display name in mDNS TXT/instance records.
+    pub fn update_device_name(&self, name: impl Into<String>) -> Result<()> {
+        let info = {
+            let mut ann = self.announcement.write().expect("announcement lock poisoned");
+            ann.name = name.into();
+            build_service_info(&ann)?
+        };
+        if let Some(ref daemon) = self.daemon {
+            let new_fullname = info.get_fullname().to_string();
+            let old_fullname = self
+                .registered_fullname
+                .read()
+                .expect("fullname lock poisoned")
+                .clone();
+            if let Some(ref old) = old_fullname {
+                if old != &new_fullname {
+                    let _ = daemon.unregister(old);
+                }
+            }
+            daemon
+                .register(info)
+                .map_err(|e| CrodefError::Network(format!("mDNS re-register failed: {e}")))?;
+            *self
+                .registered_fullname
+                .write()
+                .expect("fullname lock poisoned") = Some(new_fullname);
+        }
+        Ok(())
+    }
+
     pub fn shutdown(&self) {
         if let Some(ref daemon) = self.daemon {
             if let Some(fullname) = self

@@ -453,6 +453,17 @@ impl PairingQrPayload {
     }
 }
 
+/// Snapshot of an active authenticated incoming peer session on the host server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActiveSessionInfo {
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub remote_addr: String,
+    pub connected_at_unix: u64,
+    pub bytes_read: u64,
+    pub bytes_written: u64,
+}
+
 /// Public summary of a share exposed by a remote peer over `crodef-ctrl`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteShareInfo {

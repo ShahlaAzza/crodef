@@ -26,8 +26,8 @@ String? _locateNativeLib() {
 void main() {
   final libPath = _locateNativeLib();
 
-  test('CrodefNativeBindings declares all 30 C ABI functions', () {
-    expect(CrodefNativeBindings.symbolCount, 30);
+  test('CrodefNativeBindings declares all 31 C ABI functions', () {
+    expect(CrodefNativeBindings.symbolCount, 31);
   });
 
   group(

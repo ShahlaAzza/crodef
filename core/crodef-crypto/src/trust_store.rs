@@ -120,6 +120,30 @@ impl FileTrustStore {
         }
         Ok(existed)
     }
+
+    /// Re-reads `trusted_devices.json` from disk and updates the in-memory store in-place.
+    ///
+    /// If the file does not exist on disk, the in-memory map is cleared.
+    /// If reading or parsing fails, the existing in-memory store is left untouched.
+    pub async fn reload_from_disk(&self) -> Result<usize> {
+        let devices = match fs::read_to_string(&self.path) {
+            Ok(contents) => {
+                let parsed: BTreeMap<DeviceId, TrustedDevice> = serde_json::from_str(&contents)?;
+                parsed
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => BTreeMap::new(),
+            Err(err) => {
+                return Err(CrodefError::from_io_classified(
+                    err,
+                    format!("reload trust store {}", self.path.display()),
+                ));
+            }
+        };
+        let count = devices.len();
+        let mut guard = self.devices.write().await;
+        *guard = devices;
+        Ok(count)
+    }
 }
 
 #[async_trait::async_trait]
@@ -319,5 +343,38 @@ mod tests {
             FileTrustStore::open(&bad_path),
             Err(CrodefError::Serialization(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn trust_store_reload_from_disk_updates_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DEFAULT_TRUST_STORE_FILENAME);
+
+        let store = FileTrustStore::open(&path).unwrap();
+        let dev_a = make_device("Alpha", 10);
+        let dev_b = make_device("Beta", 11);
+        store.upsert_device(dev_a.clone()).await.unwrap();
+
+        // Simulate external CLI process mutating trusted_devices.json on disk.
+        let external = FileTrustStore::open(&path).unwrap();
+        external.upsert_device(dev_b.clone()).await.unwrap();
+        external.revoke_device(&dev_a.id).await.unwrap();
+
+        // Before reload, in-memory store still sees old state.
+        assert_eq!(store.list_devices().await.unwrap().len(), 1);
+        assert!(store.get_active_device(&dev_a.id).await.unwrap().is_some());
+
+        // Reload in-place picks up dev_b and revocation of dev_a.
+        assert_eq!(store.reload_from_disk().await.unwrap(), 2);
+        assert!(store.get_active_device(&dev_a.id).await.unwrap().is_none());
+        assert!(store.get_active_device(&dev_b.id).await.unwrap().is_some());
+
+        // Corrupt file on disk leaves existing in-memory store intact.
+        fs::write(&path, b"{corrupt").unwrap();
+        assert!(matches!(
+            store.reload_from_disk().await,
+            Err(CrodefError::Serialization(_))
+        ));
+        assert_eq!(store.list_devices().await.unwrap().len(), 2);
     }
 }

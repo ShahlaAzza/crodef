@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::ErrorKind;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use crodef_types::{
@@ -122,10 +123,18 @@ enum OpenHandle {
     },
 }
 
+/// Shared atomic byte counters for an active SFTP/SSH session.
+#[derive(Debug, Default)]
+pub struct SessionByteCounters {
+    pub bytes_read: AtomicU64,
+    pub bytes_written: AtomicU64,
+}
+
 /// Per-connection SFTPv3 server handler strictly bound to one authenticated `DeviceId`.
 pub struct CrodefSftpHandler {
     peer_id: DeviceId,
     vfs: Arc<dyn VfsRouter>,
+    counters: Arc<SessionByteCounters>,
     next_handle: u64,
     handles: HashMap<SftpHandle, OpenHandle>,
     initialized: bool,
@@ -133,9 +142,18 @@ pub struct CrodefSftpHandler {
 
 impl CrodefSftpHandler {
     pub fn new(peer_id: DeviceId, vfs: Arc<dyn VfsRouter>) -> Self {
+        Self::with_counters(peer_id, vfs, Arc::new(SessionByteCounters::default()))
+    }
+
+    pub fn with_counters(
+        peer_id: DeviceId,
+        vfs: Arc<dyn VfsRouter>,
+        counters: Arc<SessionByteCounters>,
+    ) -> Self {
         Self {
             peer_id,
             vfs,
+            counters,
             next_handle: 1,
             handles: HashMap::new(),
             initialized: false,
@@ -316,6 +334,9 @@ impl SftpHandler for CrodefSftpHandler {
             return Err(StatusReply::new(StatusCode::Eof));
         }
 
+        self.counters
+            .bytes_read
+            .fetch_add(data.len() as u64, Ordering::Relaxed);
         Ok(Data { id, data })
     }
 
@@ -368,6 +389,9 @@ impl SftpHandler for CrodefSftpHandler {
             if written == 0 {
                 return Err(StatusCode::Failure.with_message("short write of 0 bytes"));
             }
+            self.counters
+                .bytes_written
+                .fetch_add(written as u64, Ordering::Relaxed);
             pos += written as usize;
         }
 

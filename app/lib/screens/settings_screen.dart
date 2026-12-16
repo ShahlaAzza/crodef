@@ -50,6 +50,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _buildIdentitySection(context, ctrl, state),
         const SizedBox(height: 12),
         _buildHostSection(context, ctrl, state),
+        const SizedBox(height: 12),
+        _buildActiveSessionsCard(context, ctrl, state),
         if (ctrl.platform.isAndroid) ...[
           const SizedBox(height: 12),
           _buildAndroidStorageCard(context, ctrl),
@@ -131,6 +133,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   ) {
     final hostRunning = state?.hostRunning ?? false;
     final isLinux = ctrl.platform.platform == CrodefPlatform.linux;
+    final isWindows = ctrl.platform.platform == CrodefPlatform.windows;
     final bg = ctrl.backgroundServiceStatus;
     final theme = Theme.of(context);
     return Card(
@@ -180,6 +183,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     : ctrl.toggleBackgroundService,
               ),
             ],
+            if (isWindows) ...[
+              const Divider(),
+              SwitchListTile(
+                key: const Key('windows_startup_switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Start with Windows'),
+                subtitle: Text(
+                  bg.enabled
+                      ? 'Enabled — Crodef starts automatically when you sign in'
+                      : 'Disabled — launch Crodef manually',
+                ),
+                value: bg.enabled,
+                onChanged: (ctrl.busy || !bg.supported)
+                    ? null
+                    : ctrl.toggleBackgroundService,
+              ),
+            ],
             if (ctrl.platform.isAndroid) ...[
               const Divider(),
               Row(
@@ -213,6 +233,57 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 ],
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildActiveSessionsCard(
+    BuildContext context,
+    CrodefController ctrl,
+    CrodefState? state,
+  ) {
+    final sessions = state?.activeSessions ?? const <ActiveSession>[];
+    final theme = Theme.of(context);
+    return Card(
+      key: const Key('active_sessions_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Active Sessions (${sessions.length})',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            if (sessions.isEmpty)
+              const Text('No active incoming peer sessions.')
+            else
+              for (final session in sessions)
+                ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.swap_horiz),
+                  title: Text(session.displayName),
+                  subtitle: Text(
+                    '${session.remoteAddr.isNotEmpty ? '${session.remoteAddr} • ' : ''}'
+                    'Read ${formatBytes(session.bytesRead)} • '
+                    'Written ${formatBytes(session.bytesWritten)}',
+                  ),
+                  trailing: ctrl.backend.supportsDisconnectPeer
+                      ? OutlinedButton(
+                          key: Key('disconnect_peer_${session.deviceId}'),
+                          onPressed: ctrl.busy
+                              ? null
+                              : () => ctrl.disconnectPeer(session.deviceId),
+                          child: const Text('Disconnect'),
+                        )
+                      : null,
+                ),
           ],
         ),
       ),

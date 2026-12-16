@@ -240,6 +240,44 @@ impl ShareRegistry {
         Ok(effective_access(share, device_id))
     }
 
+    /// Re-reads `shares.json` from disk and replaces the in-memory share map in-place.
+    ///
+    /// For in-memory registries (`path == None`), this is a no-op returning the current share count.
+    /// If reading, parsing, or validation fails, the existing in-memory map is left untouched.
+    pub async fn reload_from_disk(&self) -> Result<usize> {
+        let Some(ref path) = self.path else {
+            return Ok(self.shares.read().await.len());
+        };
+        let list: Vec<SharedFolder> = match fs::read_to_string(path) {
+            Ok(contents) => serde_json::from_str(&contents)?,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(err) => {
+                return Err(CrodefError::from_io_classified(
+                    err,
+                    format!("reload shares registry {}", path.display()),
+                ));
+            }
+        };
+
+        let mut map = BTreeMap::new();
+        for share in list {
+            validate_share(&share)?;
+            if map.contains_key(&share.id) {
+                return Err(CrodefError::InvalidInput(format!(
+                    "duplicate share id '{}' in {}",
+                    share.id,
+                    path.display()
+                )));
+            }
+            map.insert(share.id.clone(), share);
+        }
+
+        let count = map.len();
+        let mut guard = self.shares.write().await;
+        *guard = map;
+        Ok(count)
+    }
+
     fn persist_locked(&self, map: &BTreeMap<ShareId, SharedFolder>) -> Result<()> {
         let Some(path) = &self.path else {
             return Ok(());
@@ -390,5 +428,46 @@ mod tests {
         assert!(reloaded.remove_share(&share.id).await.unwrap());
         assert!(!reloaded.remove_share(&share.id).await.unwrap());
         assert!(reloaded.list_shares().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn share_registry_reload_from_disk_updates_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let shares_path = dir.path().join(DEFAULT_SHARES_FILENAME);
+        let reg = ShareRegistry::open(&shares_path).unwrap();
+
+        let share_a = SharedFolder {
+            id: ShareId::new("sh_a"),
+            name: "Alpha".into(),
+            backend: ShareBackend::PosixPath(dir.path().to_path_buf()),
+            default_access: AccessLevel::ReadOnly,
+            per_device_access: BTreeMap::new(),
+            enabled: true,
+        };
+        let share_b = SharedFolder {
+            id: ShareId::new("sh_b"),
+            name: "Beta".into(),
+            backend: ShareBackend::PosixPath(dir.path().to_path_buf()),
+            default_access: AccessLevel::ReadWrite,
+            per_device_access: BTreeMap::new(),
+            enabled: true,
+        };
+        reg.add_share(share_a.clone()).await.unwrap();
+
+        // Simulate external process adding share_b on disk.
+        let external = ShareRegistry::open(&shares_path).unwrap();
+        external.add_share(share_b.clone()).await.unwrap();
+
+        assert_eq!(reg.list_shares().await.unwrap().len(), 1);
+        assert_eq!(reg.reload_from_disk().await.unwrap(), 2);
+        assert!(reg.get_share_by_name("Beta").await.unwrap().is_some());
+
+        // Corrupt JSON leaves existing in-memory shares untouched.
+        fs::write(&shares_path, b"not-json").unwrap();
+        assert!(matches!(
+            reg.reload_from_disk().await,
+            Err(CrodefError::Serialization(_))
+        ));
+        assert_eq!(reg.list_shares().await.unwrap().len(), 2);
     }
 }

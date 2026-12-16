@@ -1,5 +1,10 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:crodef/main.dart';
 import 'package:crodef/models/models.dart';
+import 'package:crodef/screens/remote_browser_screen.dart';
 import 'package:crodef/services/platform_bridge.dart';
 import 'package:crodef/state/crodef_controller.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -74,7 +79,87 @@ void main() {
       );
       expect(find.text('Buka di System Files'), findsNWidgets(2));
       expect(find.byKey(const Key('mount_toggle_dev-phone-1')), findsNothing);
+      expect(
+        find.byKey(const Key('auto_mount_toggle_dev-phone-1')),
+        findsNothing,
+      );
+      expect(find.byKey(const Key('browse_files_dev-phone-1')), findsOneWidget);
       androidCtrl.dispose();
+    });
+
+    testWidgets('toggles auto-mount chip and browses/downloads remote files', (
+      tester,
+    ) async {
+      final tempDir = await Directory.systemTemp.createTemp('crodef_dl_test_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final backend = FakeCrodefBackend();
+      backend.remoteDirs['/'] = const [
+        VfsDirEntry(
+          name: 'Documents',
+          metadata: VfsMetadata(
+            kind: VfsNodeKind.directory,
+            size: 0,
+            permissions: 0x1ed,
+            modifiedUnix: 0,
+          ),
+        ),
+      ];
+      backend.remoteDirs['/Documents'] = const [
+        VfsDirEntry(
+          name: 'notes.txt',
+          metadata: VfsMetadata(
+            kind: VfsNodeKind.file,
+            size: 11,
+            permissions: 0x1a4,
+            modifiedUnix: 0,
+          ),
+        ),
+      ];
+      backend.remoteFiles['/Documents/notes.txt'] =
+          Uint8List.fromList(utf8.encode('hello world'));
+
+      final bridge = FakePlatformBridge(simulatedPlatform: CrodefPlatform.linux);
+      final ctrl = await pumpCrodef(tester, backend: backend, bridge: bridge);
+      addTearDown(ctrl.dispose);
+
+      // Toggle auto-mount chip on desktop -> mounts online Pixel-9 automatically.
+      await tester.tap(find.byKey(const Key('auto_mount_toggle_dev-phone-1')));
+      await tester.pumpAndSettle();
+      expect(ctrl.isAutoMountEnabled('dev-phone-1'), isTrue);
+      expect(backend.mountCalls, ['dev-phone-1']);
+
+      // Open RemoteBrowserScreen directly with deterministic download dir.
+      final dev = ctrl.state!.activeTrustedDevices.first;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: RemoteBrowserScreen(
+            controller: ctrl,
+            device: dev,
+            downloadDirResolver: () async => tempDir,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Documents'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('browser_entry_Documents')));
+      await tester.pumpAndSettle();
+      expect(find.text('notes.txt'), findsOneWidget);
+
+      // Download & open file.
+      await tester.tap(find.byKey(const Key('browser_download_notes.txt')));
+      await tester.pumpAndSettle();
+      expect(bridge.openedLocalFiles.length, 1);
+      final saved = File(bridge.openedLocalFiles.single);
+      expect(await saved.readAsString(), 'hello world');
+
+      // Navigate back to root via breadcrumb.
+      await tester.tap(find.byKey(const Key('crumb_/')));
+      await tester.pumpAndSettle();
+      expect(find.text('Documents'), findsOneWidget);
     });
   });
 
@@ -410,7 +495,65 @@ void main() {
       await tester.tap(find.byKey(const Key('apply_windows_firewall_button')));
       await tester.pumpAndSettle();
       expect(winBridge.firewallLaunchCalls, 1);
+
+      // Toggle Start with Windows switch.
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('windows_startup_switch')),
+        -250,
+        scrollable: winSettingsScroll,
+      );
+      await tester.tap(find.byKey(const Key('windows_startup_switch')));
+      await tester.pumpAndSettle();
+      expect(winBridge.setBackgroundServiceCalls, [true]);
       winCtrl.dispose();
+    });
+
+    testWidgets('displays Active Sessions card and disconnects peer', (
+      tester,
+    ) async {
+      final backend = FakeCrodefBackend(
+        initialState: FakeCrodefBackend.defaultState().copyWith(
+          activeSessions: const [
+            ActiveSession(
+              deviceId: 'dev-phone-1',
+              deviceName: 'Pixel-9',
+              remoteAddr: '192.168.1.44:51234',
+              connectedAtUnix: 1700000000,
+              bytesRead: 4096,
+              bytesWritten: 2048,
+            ),
+          ],
+        ),
+      );
+      final ctrl = await pumpCrodef(tester, backend: backend);
+      addTearDown(ctrl.dispose);
+
+      await tester.tap(find.text('Settings'));
+      await tester.pumpAndSettle();
+
+      final settingsScroll = find
+          .descendant(
+            of: find.byKey(const Key('settings_list')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('active_sessions_card')),
+        150,
+        scrollable: settingsScroll,
+      );
+      expect(find.text('Active Sessions (1)'), findsOneWidget);
+      expect(find.textContaining('Read 4.0 KB'), findsOneWidget);
+
+      await tester.scrollUntilVisible(
+        find.byKey(const Key('disconnect_peer_dev-phone-1')),
+        150,
+        scrollable: settingsScroll,
+      );
+      await tester.tap(find.byKey(const Key('disconnect_peer_dev-phone-1')));
+      await tester.pumpAndSettle();
+      expect(backend.disconnectCalls, ['dev-phone-1']);
+      expect(find.text('Active Sessions (0)'), findsOneWidget);
     });
   });
 }

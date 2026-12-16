@@ -16,10 +16,10 @@ use crodef_protocol::{
     PairingWindowHandle, SasApprovalHandler, SasPrompt, SasRole,
 };
 use crodef_types::{
-    AccessLevel, CrodefError, DeviceId, DiscoveredPeer, HostStorageBackend, OsType, RemoteFsClient,
-    Result, ShareBackend, ShareId, SharedFolder, TrustStoreBackend, TrustedDevice, VfsDirEntry,
-    VfsMetadata, VfsNodeKind, DEFAULT_PAIRING_PORT, DEFAULT_SFTP_PORT, PAIRING_TTL_SECS,
-    PROTOCOL_VERSION,
+    AccessLevel, ActiveSessionInfo, CrodefError, DeviceId, DiscoveredPeer, HostStorageBackend,
+    OsType, RemoteFsClient, Result, ShareBackend, ShareId, SharedFolder, TrustStoreBackend,
+    TrustedDevice, VfsDirEntry, VfsMetadata, VfsNodeKind, DEFAULT_PAIRING_PORT, DEFAULT_SFTP_PORT,
+    PAIRING_TTL_SECS, PROTOCOL_VERSION,
 };
 use crodef_vfs::{
     generate_share_id, LocalPosixBackend, ShareRegistry, VirtualFs, DEFAULT_SHARES_FILENAME,
@@ -168,6 +168,7 @@ pub struct NodeStateSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_addr: Option<String>,
     pub connected_devices: Vec<DeviceId>,
+    pub active_sessions: Vec<ActiveSessionInfo>,
     pub shares: Vec<SharedFolder>,
     pub trusted_devices: Vec<TrustedDevice>,
     pub discovered_peers: Vec<DiscoveredPeer>,
@@ -567,20 +568,22 @@ impl CrodefNode {
             host_addr,
             host_port,
             connected_devices,
+            active_sessions,
             shares,
             trusted_devices,
             active_pairing,
             client_connections,
             mounts,
         ) = self.runtime.block_on(async {
-            let (host_running, host_addr, host_port, connected_devices) = {
+            let (host_running, host_addr, host_port, connected_devices, active_sessions) = {
                 let guard = self.host_server.lock().await;
                 if let Some(ref srv) = *guard {
                     let addr = srv.local_addr();
                     let devs = srv.connected_devices().await;
-                    (true, Some(addr.to_string()), addr.port(), devs)
+                    let sessions = srv.active_sessions().await;
+                    (true, Some(addr.to_string()), addr.port(), devs, sessions)
                 } else {
-                    (false, None, settings.sftp_port, Vec::new())
+                    (false, None, settings.sftp_port, Vec::new(), Vec::new())
                 }
             };
 
@@ -619,6 +622,7 @@ impl CrodefNode {
                 host_addr,
                 host_port,
                 connected_devices,
+                active_sessions,
                 shares,
                 trusted_devices,
                 active_pairing,
@@ -660,6 +664,7 @@ impl CrodefNode {
             host_running,
             host_addr,
             connected_devices,
+            active_sessions,
             shares,
             trusted_devices,
             discovered_peers,
@@ -1424,6 +1429,18 @@ impl CrodefNode {
             }
 
             Ok(changed)
+        })
+    }
+
+    /// Disconnects all active incoming host sessions for `device_id` without revoking trust.
+    pub fn disconnect_peer(&self, device_id: &str) -> Result<usize> {
+        let id = validate_device_id(device_id)?;
+        self.runtime.block_on(async {
+            let mut disconnected = 0usize;
+            if let Some(ref srv) = *self.host_server.lock().await {
+                disconnected = srv.disconnect_device(&id).await;
+            }
+            Ok(disconnected)
         })
     }
 

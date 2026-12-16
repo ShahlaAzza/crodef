@@ -8,9 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Args, Parser, Subcommand};
 use crodef_crypto::parse_pairing_uri_checked;
 use crodef_protocol::{
-    CrodefServer, CrodefServerConfig, FnSasApprovalHandler, LocalServiceAnnouncement,
-    MdnsDiscoveryService, PairingClient, PairingIdentity, PairingServer, PairingWindowConfig,
-    PairingWindowHandle, SasApprovalHandler, SasPrompt,
+    CrodefServer, CrodefServerConfig, CrodefServerHandle, FnSasApprovalHandler,
+    LocalServiceAnnouncement, MdnsDiscoveryService, PairingClient, PairingIdentity, PairingServer,
+    PairingWindowConfig, PairingWindowHandle, SasApprovalHandler, SasPrompt,
 };
 use crodef_types::{
     AccessLevel, CrodefError, Result, ShareBackend, ShareId, SharedFolder, TrustStoreBackend,
@@ -680,7 +680,7 @@ fn sas_handler(auto_approve: bool) -> Arc<dyn SasApprovalHandler> {
 }
 
 async fn cmd_serve(config_dir: PathBuf, args: ServeArgs) -> Result<()> {
-    let state = CliState::load(config_dir).await?;
+    let mut state = CliState::load(config_dir).await?;
     let bind_addr = match args.bind {
         Some(a) => a,
         None => state.settings.sftp_bind_addr()?,
@@ -775,29 +775,135 @@ async fn cmd_serve(config_dir: PathBuf, args: ServeArgs) -> Result<()> {
         });
     }
 
-    wait_for_shutdown_signal().await;
+    wait_for_shutdown_or_reload(&mut state, &server, &discovery).await;
     println!("\nShutting down Crodef server...");
     discovery.shutdown();
     server.shutdown();
     Ok(())
 }
 
-async fn wait_for_shutdown_signal() {
+/// Reloads `trusted_devices.json`, `shares.json`, and `settings.json` in-place without
+/// dropping active SFTP connections for still-trusted peers.
+pub async fn reload_serve_state(
+    state: &mut CliState,
+    server: &CrodefServerHandle,
+    discovery: &MdnsDiscoveryService,
+) {
+    info!("SIGHUP received; reloading Crodef configuration");
+
+    match state.trust_store.reload_from_disk().await {
+        Ok(count) => {
+            info!(trusted_devices = count, "reloaded trusted_devices.json");
+            for dev_id in server.connected_devices().await {
+                match state.trust_store.get_active_device(&dev_id).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => {
+                        let closed = server.disconnect_device(&dev_id).await;
+                        info!(
+                            device_id = %dev_id,
+                            closed,
+                            "disconnected revoked or removed peer after reload"
+                        );
+                    }
+                    Err(err) => {
+                        warn!(
+                            device_id = %dev_id,
+                            error = %err,
+                            "failed to verify active peer after trust store reload"
+                        );
+                    }
+                }
+            }
+        }
+        Err(err) => {
+            warn!(
+                error = %err,
+                "failed to reload trusted_devices.json; keeping existing trust store"
+            );
+        }
+    }
+
+    match state.share_registry.reload_from_disk().await {
+        Ok(count) => {
+            info!(shares = count, "reloaded shares.json");
+            if let Err(err) = server.notify_all_shares_updated().await {
+                warn!(
+                    error = %err,
+                    "failed to push SharesUpdated notification to connected peers"
+                );
+            }
+        }
+        Err(err) => {
+            warn!(
+                error = %err,
+                "failed to reload shares.json; keeping existing shares"
+            );
+        }
+    }
+
+    let prev_name = state.settings.device_name.clone();
+    match state.reload_settings() {
+        Ok(()) => {
+            info!(device_name = %state.settings.device_name, "reloaded settings.json");
+            if state.settings.device_name != prev_name {
+                if let Err(err) = discovery.update_device_name(&state.settings.device_name) {
+                    warn!(
+                        error = %err,
+                        "failed to update mDNS device name after settings reload"
+                    );
+                }
+            }
+        }
+        Err(err) => {
+            warn!(
+                error = %err,
+                "failed to reload settings.json; keeping existing settings"
+            );
+        }
+    }
+}
+
+async fn wait_for_shutdown_or_reload(
+    state: &mut CliState,
+    server: &CrodefServerHandle,
+    discovery: &MdnsDiscoveryService,
+) {
     #[cfg(unix)]
     {
         use tokio::signal::unix::{signal, SignalKind};
-        match signal(SignalKind::terminate()) {
-            Ok(mut sigterm) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = sigterm.recv() => {}
+        let mut sigterm = signal(SignalKind::terminate()).ok();
+        let mut sighup = signal(SignalKind::hangup()).ok();
+        loop {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => return,
+                _ = async {
+                    if let Some(ref mut s) = sigterm {
+                        s.recv().await
+                    } else {
+                        std::future::pending::<Option<()>>().await
+                    }
+                } => return,
+                res = async {
+                    if let Some(ref mut s) = sighup {
+                        s.recv().await
+                    } else {
+                        std::future::pending::<Option<()>>().await
+                    }
+                } => {
+                    if res.is_none() {
+                        sighup = None;
+                    } else {
+                        reload_serve_state(state, server, discovery).await;
+                    }
                 }
-                return;
             }
-            Err(_) => {}
         }
     }
-    let _ = tokio::signal::ctrl_c().await;
+    #[cfg(not(unix))]
+    {
+        let _ = (state, server, discovery);
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 async fn cmd_discover(config_dir: PathBuf, args: DiscoverArgs) -> Result<()> {

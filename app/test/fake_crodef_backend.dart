@@ -95,8 +95,11 @@ class FakeCrodefBackend extends CrodefBackend {
   final List<SasTarget> startSasCalls = [];
   final List<(String, bool)> approveSasCalls = [];
   final List<String> revokeCalls = [];
+  final List<String> disconnectCalls = [];
   final List<String> mountCalls = [];
   final List<String> unmountCalls = [];
+  final Map<String, List<VfsDirEntry>> remoteDirs = {};
+  final Map<String, Uint8List> remoteFiles = {};
 
   int _shareSeq = 1;
   int _sasSeq = 1;
@@ -356,8 +359,23 @@ class FakeCrodefBackend extends CrodefBackend {
           d.id == deviceId ? d.copyWith(revoked: true) : d,
       ],
       mounts: state.mounts.where((m) => m.deviceId != deviceId).toList(),
+      activeSessions:
+          state.activeSessions.where((s) => s.deviceId != deviceId).toList(),
     );
     return const CrodefResult.ok(true);
+  }
+
+  @override
+  bool get supportsDisconnectPeer => true;
+
+  @override
+  Future<CrodefResult<int>> disconnectPeer(String deviceId) async {
+    disconnectCalls.add(deviceId);
+    final before = state.activeSessions.length;
+    final remaining =
+        state.activeSessions.where((s) => s.deviceId != deviceId).toList();
+    state = state.copyWith(activeSessions: remaining);
+    return CrodefResult.ok(before - remaining.length);
   }
 
   @override
@@ -399,22 +417,34 @@ class FakeCrodefBackend extends CrodefBackend {
   Future<CrodefResult<VfsMetadata>> clientStat(
     String deviceId,
     String vpath,
-  ) async =>
-      CrodefResult.ok(
-        const VfsMetadata(
-          kind: VfsNodeKind.directory,
-          size: 0,
-          permissions: 0x1ed,
-          modifiedUnix: 0,
+  ) async {
+    final fileBytes = remoteFiles[vpath];
+    if (fileBytes != null) {
+      return CrodefResult.ok(
+        VfsMetadata(
+          kind: VfsNodeKind.file,
+          size: fileBytes.length,
+          permissions: 0x1a4,
+          modifiedUnix: 1700000000,
         ),
       );
+    }
+    return const CrodefResult.ok(
+      VfsMetadata(
+        kind: VfsNodeKind.directory,
+        size: 0,
+        permissions: 0x1ed,
+        modifiedUnix: 0,
+      ),
+    );
+  }
 
   @override
   Future<CrodefResult<List<VfsDirEntry>>> clientReaddir(
     String deviceId,
     String vpath,
   ) async =>
-      const CrodefResult.ok([]);
+      CrodefResult.ok(remoteDirs[vpath] ?? const []);
 
   @override
   Future<CrodefResult<ClientReadResult>> clientReadAt(
@@ -422,8 +452,16 @@ class FakeCrodefBackend extends CrodefBackend {
     String vpath,
     int offset,
     int length,
-  ) async =>
-      CrodefResult.ok(ClientReadResult(Uint8List(0)));
+  ) async {
+    final data = remoteFiles[vpath];
+    if (data == null || offset >= data.length) {
+      return CrodefResult.ok(ClientReadResult(Uint8List(0)));
+    }
+    final end = (offset + length) > data.length ? data.length : offset + length;
+    return CrodefResult.ok(
+      ClientReadResult(Uint8List.sublistView(data, offset, end)),
+    );
+  }
 
   @override
   Future<CrodefResult<int>> clientWriteAt(
@@ -484,6 +522,7 @@ class FakePlatformBridge extends PlatformBridge {
   final List<bool> setBackgroundServiceCalls = [];
   int restartBackgroundServiceCalls = 0;
   final List<String> openedTargets = [];
+  final List<String> openedLocalFiles = [];
   int startHostServiceCalls = 0;
   int? lastIdleTimeoutMs;
   int stopHostServiceCalls = 0;
@@ -544,6 +583,12 @@ class FakePlatformBridge extends PlatformBridge {
   }
 
   @override
+  Future<bool> openLocalFile(String filePath) async {
+    openedLocalFiles.add(filePath);
+    return true;
+  }
+
+  @override
   Future<bool> startHostService({int idleTimeoutMs = 0}) async {
     startHostServiceCalls++;
     lastIdleTimeoutMs = idleTimeoutMs;
@@ -570,7 +615,8 @@ class FakePlatformBridge extends PlatformBridge {
 
   @override
   Future<BackgroundServiceStatus> getBackgroundServiceStatus() async {
-    if (simulatedPlatform != CrodefPlatform.linux ||
+    if ((simulatedPlatform != CrodefPlatform.linux &&
+            simulatedPlatform != CrodefPlatform.windows) ||
         !backgroundServiceSupported) {
       return const BackgroundServiceStatus.unsupported();
     }
@@ -578,7 +624,8 @@ class FakePlatformBridge extends PlatformBridge {
       supported: true,
       enabled: backgroundServiceEnabled,
       active: backgroundServiceEnabled,
-      lingerEnabled: backgroundServiceEnabled,
+      lingerEnabled:
+          simulatedPlatform == CrodefPlatform.linux && backgroundServiceEnabled,
     );
   }
 

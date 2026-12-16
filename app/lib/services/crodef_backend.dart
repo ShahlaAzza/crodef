@@ -133,6 +133,16 @@ abstract class CrodefBackend {
   Future<CrodefResult<List<TrustedDevice>>> listTrustedDevices();
   Future<CrodefResult<bool>> revokeDevice(String deviceId);
 
+  /// Whether this backend exposes an explicit `disconnectPeer` operation.
+  bool get supportsDisconnectPeer => false;
+
+  /// Disconnects active incoming peer sessions for [deviceId] without revoking trust.
+  /// Returns the number of closed sessions.
+  Future<CrodefResult<int>> disconnectPeer(String deviceId) async =>
+      const CrodefResult.err(
+        CrodefError('ENOSYS', 'disconnectPeer is not supported by this backend'),
+      );
+
   // ---- Desktop mounts -------------------------------------------------------
   Future<CrodefResult<MountInfo>> mountDevice(
     String deviceId, [

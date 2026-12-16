@@ -139,6 +139,52 @@ class ClientConnection {
   bool get isConnected => state.toLowerCase() == 'connected';
 }
 
+/// Active incoming authenticated peer session (`ActiveSessionInfo`).
+class ActiveSession {
+  const ActiveSession({
+    required this.deviceId,
+    this.deviceName = '',
+    this.remoteAddr = '',
+    this.connectedAtUnix = 0,
+    this.bytesRead = 0,
+    this.bytesWritten = 0,
+  });
+
+  factory ActiveSession.fromJson(Map<String, dynamic> json) => ActiveSession(
+        deviceId: jsonString(json, 'device_id'),
+        deviceName: jsonString(json, 'device_name'),
+        remoteAddr: jsonString(json, 'remote_addr'),
+        connectedAtUnix: jsonInt(json, 'connected_at_unix'),
+        bytesRead: jsonInt(json, 'bytes_read'),
+        bytesWritten: jsonInt(json, 'bytes_written'),
+      );
+
+  final String deviceId;
+  final String deviceName;
+  final String remoteAddr;
+  final int connectedAtUnix;
+  final int bytesRead;
+  final int bytesWritten;
+
+  String get displayName => deviceName.isNotEmpty ? deviceName : deviceId;
+}
+
+/// Formats a byte count into a human-readable string (e.g. `1.5 MB`).
+String formatBytes(int bytes) {
+  if (bytes < 0) return '0 B';
+  if (bytes < 1024) return '$bytes B';
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  var value = bytes / 1024;
+  var unitIndex = 0;
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024;
+    unitIndex++;
+  }
+  final formatted =
+      value >= 10 ? value.toStringAsFixed(0) : value.toStringAsFixed(1);
+  return '$formatted ${units[unitIndex]}';
+}
+
 /// Remote VFS node kind.
 enum VfsNodeKind { file, directory, symlink }
 

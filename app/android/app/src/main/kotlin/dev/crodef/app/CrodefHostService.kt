@@ -36,6 +36,10 @@ class CrodefHostService : Service() {
         const val EXTRA_IDLE_TIMEOUT_MS = "idle_timeout_ms"
         private const val POLL_INTERVAL_MS = 10_000L
 
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
         fun start(context: Context, idleTimeoutMs: Long = 0L) {
             val intent = Intent(context, CrodefHostService::class.java).apply {
                 action = ACTION_START_HOST
@@ -49,10 +53,15 @@ class CrodefHostService : Service() {
         }
 
         fun stop(context: Context) {
+            if (!isRunning) {
+                context.stopService(Intent(context, CrodefHostService::class.java))
+                return
+            }
             val intent = Intent(context, CrodefHostService::class.java).apply {
                 action = ACTION_STOP_HOST
             }
-            context.startService(intent)
+            runCatching { context.startService(intent) }
+                .onFailure { context.stopService(Intent(context, CrodefHostService::class.java)) }
         }
     }
 
@@ -128,6 +137,8 @@ class CrodefHostService : Service() {
         lastActivityElapsedMs = SystemClock.elapsedRealtime()
         if (!running) {
             running = true
+            isRunning = true
+            CrodefQuickTileService.requestListeningState(this)
             handler.removeCallbacks(monitorRunnable)
             handler.postDelayed(monitorRunnable, POLL_INTERVAL_MS)
         }
@@ -137,23 +148,27 @@ class CrodefHostService : Service() {
 
     override fun onDestroy() {
         running = false
+        isRunning = false
         handler.removeCallbacks(monitorRunnable)
         nsdHelper?.stopAll()
         nsdHelper = null
         if (CrodefNativeBridge.isInitialized()) {
             runCatching { CrodefNativeBridge.nativeStopHost() }
         }
+        CrodefQuickTileService.requestListeningState(this)
         super.onDestroy()
     }
 
     private fun stopHostAndSelf() {
         running = false
+        isRunning = false
         handler.removeCallbacks(monitorRunnable)
         nsdHelper?.stopAll()
         nsdHelper = null
         if (CrodefNativeBridge.isInitialized()) {
             runCatching { CrodefNativeBridge.nativeStopHost() }
         }
+        CrodefQuickTileService.requestListeningState(this)
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

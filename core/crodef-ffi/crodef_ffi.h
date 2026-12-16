@@ -46,6 +46,7 @@ char* crodef_inject_discovered_peer(const char* peer_json);
 char* crodef_remove_discovered_peer(const char* device_id);
 char* crodef_list_trusted_devices(void);
 char* crodef_revoke_device(const char* device_id);
+char* crodef_disconnect_peer(const char* device_id);
 
 /* Desktop Mounts */
 char* crodef_mount_device(const char* device_id, const char* mount_opts_json);

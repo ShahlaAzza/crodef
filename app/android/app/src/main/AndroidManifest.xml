@@ -64,6 +64,17 @@
             android:exported="false"
             android:foregroundServiceType="connectedDevice|dataSync" />
 
+        <service
+            android:name="dev.crodef.app.CrodefQuickTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_crodef_notification"
+            android:label="@string/quick_tile_label"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />

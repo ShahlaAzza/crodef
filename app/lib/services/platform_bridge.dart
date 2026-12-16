@@ -138,6 +138,9 @@ abstract class PlatformBridge {
   /// Opens the Crodef mount root in the native file manager.
   Future<bool> openMountRoot();
 
+  /// Opens a locally saved file with the OS default handler / external app.
+  Future<bool> openLocalFile(String filePath) async => false;
+
   /// Android foreground host service (no-op on desktop).
   Future<bool> startHostService({int idleTimeoutMs = 0}) async => false;
   Future<bool> stopHostService() async => false;
@@ -152,14 +155,15 @@ abstract class PlatformBridge {
   /// Windows: opens the WinFsp download page.
   Future<bool> openWinFspDownload() async => false;
 
-  /// Linux: checks whether `crodef.service` is installed, enabled, and active.
+  /// Checks whether the background service (Linux systemd) or auto-start
+  /// entry (Windows Registry Run) is supported, enabled, and active.
   Future<BackgroundServiceStatus> getBackgroundServiceStatus() async =>
       const BackgroundServiceStatus.unsupported();
 
-  /// Linux: enables/starts or disables/stops `crodef.service` (and enables linger on enable).
+  /// Enables or disables the Linux `crodef.service` or Windows startup entry.
   Future<bool> setBackgroundServiceEnabled(bool enable) async => false;
 
-  /// Linux: restarts `crodef.service` so it reloads updated shares/devices/settings.
+  /// Linux: reloads or restarts `crodef.service` so it picks up updated config.
   Future<bool> restartBackgroundService() async => false;
 }
 
@@ -251,6 +255,15 @@ class AndroidPlatformBridge extends PlatformBridge {
       (await _invoke<bool>('openSystemFiles', {'deviceId': null})) ?? false;
 
   @override
+  Future<bool> openLocalFile(String filePath) async {
+    try {
+      return (await _invoke<bool>('openLocalFile', {'path': filePath})) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
   Future<bool> startHostService({int idleTimeoutMs = 0}) async =>
       (await _invoke<bool>(
         'startHostService',
@@ -332,6 +345,10 @@ class LinuxPlatformBridge extends PlatformBridge {
     return launcher('xdg-open', [mountRoot]);
   }
 
+  @override
+  Future<bool> openLocalFile(String filePath) =>
+      launcher('xdg-open', [filePath]);
+
   Future<bool> _hasSystemdUnit() async {
     if (File(systemUnitPath).existsSync() ||
         File('$homeDir/.config/systemd/user/$serviceName').existsSync()) {
@@ -407,7 +424,7 @@ class LinuxPlatformBridge extends PlatformBridge {
     try {
       final res = await commandRunner(
         'systemctl',
-        ['--user', 'restart', serviceName],
+        ['--user', 'reload-or-restart', serviceName],
       );
       return res.exitCode == 0;
     } catch (_) {
@@ -416,18 +433,28 @@ class LinuxPlatformBridge extends PlatformBridge {
   }
 }
 
-/// Windows bridge: `explorer.exe \\crodef\<Device>`, WinFsp + Private firewall helpers.
+/// Windows bridge: `explorer.exe \\crodef\<Device>`, WinFsp + Private firewall helpers,
+/// and `HKCU\...\Run` startup registration.
 class WindowsPlatformBridge extends PlatformBridge {
   WindowsPlatformBridge({
     ProcessLauncher? launcher,
+    CommandRunner? commandRunner,
     DirectoryPicker? directoryPicker,
+    String? executablePath,
   })  : launcher = launcher ?? _defaultLauncher,
-        directoryPicker = directoryPicker ?? _defaultDirectoryPicker;
+        commandRunner = commandRunner ?? _defaultCommandRunner,
+        directoryPicker = directoryPicker ?? _defaultDirectoryPicker,
+        executablePath = executablePath ?? Platform.resolvedExecutable;
 
   static const String winFspDownloadUrl = 'https://winfsp.dev/rel/';
+  static const String runRegistryKey =
+      r'HKCU\Software\Microsoft\Windows\CurrentVersion\Run';
+  static const String runValueName = 'Crodef';
 
   final ProcessLauncher launcher;
+  final CommandRunner commandRunner;
   final DirectoryPicker directoryPicker;
+  final String executablePath;
 
   @override
   CrodefPlatform get platform => CrodefPlatform.windows;
@@ -459,6 +486,70 @@ class WindowsPlatformBridge extends PlatformBridge {
 
   @override
   Future<bool> openMountRoot() => launcher('explorer.exe', [mountRoot]);
+
+  @override
+  Future<bool> openLocalFile(String filePath) =>
+      launcher('explorer.exe', [filePath]);
+
+  @override
+  Future<BackgroundServiceStatus> getBackgroundServiceStatus() async {
+    try {
+      final res = await commandRunner(
+        'reg.exe',
+        ['query', runRegistryKey, '/v', runValueName],
+      );
+      final enabled = res.exitCode == 0;
+      return BackgroundServiceStatus(
+        supported: true,
+        enabled: enabled,
+        active: enabled,
+      );
+    } catch (_) {
+      return const BackgroundServiceStatus(
+        supported: true,
+        enabled: false,
+        active: false,
+      );
+    }
+  }
+
+  @override
+  Future<bool> setBackgroundServiceEnabled(bool enable) async {
+    try {
+      if (enable) {
+        if (executablePath.isEmpty) return false;
+        final res = await commandRunner(
+          'reg.exe',
+          [
+            'add',
+            runRegistryKey,
+            '/v',
+            runValueName,
+            '/t',
+            'REG_SZ',
+            '/d',
+            '"$executablePath"',
+            '/f',
+          ],
+        );
+        return res.exitCode == 0;
+      } else {
+        final res = await commandRunner(
+          'reg.exe',
+          [
+            'delete',
+            runRegistryKey,
+            '/v',
+            runValueName,
+            '/f',
+          ],
+        );
+        return res.exitCode == 0;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
 
   /// PowerShell arguments that run [command] elevated (UAC prompt).
   static List<String> elevatedPowerShellArgs(String command) {

@@ -238,29 +238,34 @@ jobs:
 
       - name: Build Linux release bundle (.deb and .tar.gz)
         run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            PUBSPEC_VER="$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f1)"
+            TAG="v${PUBSPEC_VER#v}"
+          fi
+          DEB_VERSION="${TAG#v}"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
           flutter build linux --release
           mkdir -p build/linux/x64/release/bundle/lib
           cp -f ../core/target/release/libcrodef_ffi.so build/linux/x64/release/bundle/lib/libcrodef_ffi.so
           chmod +x ../core/target/release/crodef-cli
           mkdir -p dist
-          tar -C build/linux/x64/release -czf dist/crodef-linux-x64.tar.gz --transform='s,^bundle,crodef,' bundle
-          DEB_VERSION=""
-          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
-            DEB_VERSION="${GITHUB_REF_NAME#v}"
-          fi
+          tar -C build/linux/x64/release -czf "dist/crodef-${TAG}-linux-x64.tar.gz" --transform='s,^bundle,crodef,' bundle
           ../packaging/linux/build-deb.sh \
             --bundle-dir build/linux/x64/release/bundle \
             --cli-bin ../core/target/release/crodef-cli \
-            --output dist/crodef-linux-x64.deb \
-            ${DEB_VERSION:+--version "${DEB_VERSION}"}
+            --output "dist/crodef-${TAG}-linux-x64.deb" \
+            --version "${DEB_VERSION}"
 
       - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: crodef-linux-release
           path: |
-            app/dist/crodef-linux-x64.deb
-            app/dist/crodef-linux-x64.tar.gz
+            app/dist/crodef-${{ env.RELEASE_TAG }}-linux-x64.deb
+            app/dist/crodef-${{ env.RELEASE_TAG }}-linux-x64.tar.gz
           if-no-files-found: error
 
   flutter-build-windows:
@@ -292,16 +297,28 @@ jobs:
       - name: Build Windows release bundle
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_REF -clike 'refs/tags/v*') {
+            $tag = $env:GITHUB_REF_NAME
+          } else {
+            $verLine = Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([^\s+]+)' | Select-Object -First 1
+            if (-not $verLine) {
+              throw 'Failed to parse version from pubspec.yaml'
+            }
+            $pubspecVer = $verLine.Matches[0].Groups[1].Value.TrimStart('v')
+            $tag = "v$pubspecVer"
+          }
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
           flutter build windows --release
           Copy-Item -Force ..\core\target\release\crodef_ffi.dll build\windows\x64\runner\Release\crodef_ffi.dll
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath dist\crodef-windows-x64.zip -Force
+          Compress-Archive -Path build\windows\x64\runner\Release\* -DestinationPath "dist\crodef-$tag-windows-x64.zip" -Force
 
       - name: Upload Windows release bundle
         uses: actions/upload-artifact@v4
         with:
           name: crodef-windows-release
-          path: app/dist/crodef-windows-x64.zip
+          path: app/dist/crodef-${{ env.RELEASE_TAG }}-windows-x64.zip
           if-no-files-found: error
 
   flutter-build-android:
@@ -341,15 +358,23 @@ jobs:
 
       - name: Build Android release APK
         run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            PUBSPEC_VER="$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f1)"
+            TAG="v${PUBSPEC_VER#v}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
           flutter build apk --release
           mkdir -p dist
-          cp -f build/app/outputs/flutter-apk/app-release.apk dist/crodef-android.apk
+          cp -f build/app/outputs/flutter-apk/app-release.apk "dist/crodef-${TAG}-android.apk"
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
           name: crodef-android-release
-          path: app/dist/crodef-android.apk
+          path: app/dist/crodef-${{ env.RELEASE_TAG }}-android.apk
           if-no-files-found: error
 
   release:
@@ -384,11 +409,24 @@ jobs:
       - name: Verify artifacts and generate SHA256SUMS.txt
         run: |
           set -euo pipefail
-          for f in crodef-linux-x64.deb crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk; do
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            PUBSPEC_VER="$(grep -E '^version:' app/pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f1)"
+            TAG="v${PUBSPEC_VER#v}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          FILES=(
+            "crodef-${TAG}-linux-x64.deb"
+            "crodef-${TAG}-linux-x64.tar.gz"
+            "crodef-${TAG}-windows-x64.zip"
+            "crodef-${TAG}-android.apk"
+          )
+          for f in "${FILES[@]}"; do
             test -s "release-assets/$f"
           done
           cd release-assets
-          sha256sum crodef-linux-x64.deb crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk > SHA256SUMS.txt
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -397,30 +435,30 @@ jobs:
         run: |
           set -euo pipefail
           REPO="${{ github.repository }}"
-          TAG="${GITHUB_REF_NAME}"
+          TAG="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
           NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
           cat > "${NOTES_FILE}" <<'EOF'
           ## Crodef __TAG__ — 3-OS Direct Downloads
 
-          - **Linux (x64, Debian/Ubuntu `.deb` — recommended):** [crodef-linux-x64.deb](https://github.com/__REPO__/releases/download/__TAG__/crodef-linux-x64.deb)
-          - **Linux (x64, portable `.tar.gz`):** [crodef-linux-x64.tar.gz](https://github.com/__REPO__/releases/download/__TAG__/crodef-linux-x64.tar.gz)
-          - **Windows (x64):** [crodef-windows-x64.zip](https://github.com/__REPO__/releases/download/__TAG__/crodef-windows-x64.zip)
-          - **Android (APK, arm64-v8a & x86_64):** [crodef-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-android.apk)
+          - **Linux (x64, Debian/Ubuntu `.deb` — recommended):** [crodef-__TAG__-linux-x64.deb](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-linux-x64.deb)
+          - **Linux (x64, portable `.tar.gz`):** [crodef-__TAG__-linux-x64.tar.gz](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-linux-x64.tar.gz)
+          - **Windows (x64):** [crodef-__TAG__-windows-x64.zip](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-windows-x64.zip)
+          - **Android (APK, arm64-v8a & x86_64):** [crodef-__TAG__-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-__TAG__-android.apk)
           - **Checksums:** [SHA256SUMS.txt](https://github.com/__REPO__/releases/download/__TAG__/SHA256SUMS.txt)
 
           ### Quick Usage Notes
-          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), and enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login). You can toggle background startup anytime under **Settings → Host Sharing & Service**.
-          - **Linux (`.tar.gz`):** Ensure `fuse3` (`fusermount3` and `/dev/fuse`) is installed on your system. Extract `crodef-linux-x64.tar.gz` and run `./crodef/crodef`. Mounts appear at `~/Crodef/<DeviceName>`.
-          - **Windows:** Install [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases) before launching `crodef.exe` from the extracted `crodef-windows-x64.zip` folder. Remote shares integrate at `\\crodef\<DeviceName>`.
-          - **Android:** Install `crodef-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
+          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-__TAG__-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), and enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login). You can toggle background startup anytime under **Settings → Host Sharing & Service**.
+          - **Linux (`.tar.gz`):** Ensure `fuse3` (`fusermount3` and `/dev/fuse`) is installed on your system. Extract `crodef-__TAG__-linux-x64.tar.gz` and run `./crodef/crodef`. Mounts appear at `~/Crodef/<DeviceName>`.
+          - **Windows:** Install [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases) before launching `crodef.exe` from the extracted `crodef-__TAG__-windows-x64.zip` folder. Remote shares integrate at `\\crodef\<DeviceName>`.
+          - **Android:** Install `crodef-__TAG__-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
           EOF
           sed -i "s|__TAG__|${TAG}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"
 
           ASSETS=(
-            "release-assets/crodef-linux-x64.deb"
-            "release-assets/crodef-linux-x64.tar.gz"
-            "release-assets/crodef-windows-x64.zip"
-            "release-assets/crodef-android.apk"
+            "release-assets/crodef-${TAG}-linux-x64.deb"
+            "release-assets/crodef-${TAG}-linux-x64.tar.gz"
+            "release-assets/crodef-${TAG}-windows-x64.zip"
+            "release-assets/crodef-${TAG}-android.apk"
             "release-assets/SHA256SUMS.txt"
           )
 

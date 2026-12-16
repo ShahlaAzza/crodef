@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/models.dart';
 import '../state/crodef_controller.dart';
 import '../widgets/os_icon.dart';
+import 'remote_browser_screen.dart';
 
 /// Screen 1: Trusted devices, online/offline status, desktop mounts, and
 /// primary "Buka di Files / Explorer / System Files" action.
@@ -181,6 +184,7 @@ class _DeviceCard extends StatelessWidget {
     final endpoint = state.endpointFor(device) ?? 'No LAN address';
     final mount = state.mountFor(device.id);
     final isMounted = mount?.mounted ?? false;
+    final autoMount = controller.isAutoMountEnabled(device.id);
     final supportsMounts = controller.platform.supportsDesktopMounts;
     final theme = Theme.of(context);
 
@@ -243,18 +247,18 @@ class _DeviceCard extends StatelessWidget {
             ),
             if (supportsMounts) ...[
               const SizedBox(height: 10),
-              Row(
+              Text(
+                isMounted
+                    ? 'Mounted: ${mount!.location}'
+                    : 'Mount target: ${controller.platform.mountLocationFor(device.name)}',
+                style: theme.textTheme.bodySmall,
+                overflow: TextOverflow.ellipsis,
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
                 children: [
-                  Expanded(
-                    child: Text(
-                      isMounted
-                          ? 'Mounted: ${mount!.location}'
-                          : 'Mount target: ${controller.platform.mountLocationFor(device.name)}',
-                      style: theme.textTheme.bodySmall,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 8),
                   FilterChip(
                     key: Key('mount_toggle_${device.id}'),
                     selected: isMounted,
@@ -267,26 +271,66 @@ class _DeviceCard extends StatelessWidget {
                         ? null
                         : (wantMount) {
                             if (wantMount) {
-                              controller.mountDevice(device.id);
+                              unawaited(controller.mountDevice(device.id));
                             } else {
-                              controller.unmountDevice(device.id);
+                              unawaited(controller.unmountDevice(device.id));
                             }
+                          },
+                  ),
+                  FilterChip(
+                    key: Key('auto_mount_toggle_${device.id}'),
+                    selected: autoMount,
+                    label: const Text('Auto-mount'),
+                    avatar: Icon(
+                      autoMount ? Icons.bolt : Icons.bolt_outlined,
+                      size: 16,
+                    ),
+                    onSelected: controller.busy
+                        ? null
+                        : (enabled) {
+                            unawaited(
+                              controller.setAutoMountEnabled(
+                                device.id,
+                                enabled,
+                              ),
+                            );
                           },
                   ),
                 ],
               ),
             ],
             const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                key: Key('open_files_${device.id}'),
-                onPressed: controller.busy
-                    ? null
-                    : () => controller.openDeviceFiles(device),
-                icon: const Icon(Icons.folder_shared),
-                label: Text(controller.platform.openFilesLabel),
-              ),
+            Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    key: Key('open_files_${device.id}'),
+                    onPressed: controller.busy
+                        ? null
+                        : () => controller.openDeviceFiles(device),
+                    icon: const Icon(Icons.folder_shared),
+                    label: Text(controller.platform.openFilesLabel),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                OutlinedButton.icon(
+                  key: Key('browse_files_${device.id}'),
+                  onPressed: () {
+                    unawaited(
+                      Navigator.of(context).push<void>(
+                        MaterialPageRoute<void>(
+                          builder: (_) => RemoteBrowserScreen(
+                            controller: controller,
+                            device: device,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.folder_open),
+                  label: const Text('Browse'),
+                ),
+              ],
             ),
           ],
         ),

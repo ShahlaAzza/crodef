@@ -7,4 +7,7 @@
     <string name="host_notification_channel_desc">Keeps LAN peer discovery and SSH/SFTP file sharing active while running in the background.</string>
     <string name="host_notification_title">Crodef Sharing Aktif</string>
     <string name="host_notification_stop">Stop</string>
+    <string name="quick_tile_label">Crodef Share</string>
+    <string name="quick_tile_subtitle_on">Sharing active</string>
+    <string name="quick_tile_subtitle_off">Tap to share</string>
 </resources>

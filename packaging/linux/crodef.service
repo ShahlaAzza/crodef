@@ -8,6 +8,7 @@ Wants=network-online.target
 Type=simple
 ExecStartPre=/bin/sh -c '[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/crodef/identity.key" ] || /usr/bin/crodef-cli init'
 ExecStart=/usr/bin/crodef-cli serve
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=3
 

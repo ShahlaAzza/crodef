@@ -28,6 +28,7 @@ class CrodefState {
     this.pendingSas = const [],
     this.lastPairingOutcome,
     this.clientConnections = const [],
+    this.activeSessions = const [],
     this.mounts = const [],
     this.androidHostBackend = 'saf',
   });
@@ -63,6 +64,11 @@ class CrodefState {
           'client_connections',
           ClientConnection.fromJson,
         ),
+        activeSessions: jsonObjectList(
+          json,
+          'active_sessions',
+          ActiveSession.fromJson,
+        ),
         mounts: jsonObjectList(json, 'mounts', MountInfo.fromJson),
         androidHostBackend: jsonString(json, 'android_host_backend', 'saf'),
       );
@@ -86,6 +92,7 @@ class CrodefState {
   final List<PendingSasPrompt> pendingSas;
   final PairingOutcome? lastPairingOutcome;
   final List<ClientConnection> clientConnections;
+  final List<ActiveSession> activeSessions;
   final List<MountInfo> mounts;
 
   /// `saf` (default) or `all_files`.
@@ -149,6 +156,7 @@ class CrodefState {
     List<PendingSasPrompt>? pendingSas,
     List<MountInfo>? mounts,
     List<String>? connectedDevices,
+    List<ActiveSession>? activeSessions,
     String? androidHostBackend,
     ActivePairing? activePairing,
     bool clearActivePairing = false,
@@ -174,6 +182,7 @@ class CrodefState {
         pendingSas: pendingSas ?? this.pendingSas,
         lastPairingOutcome: lastPairingOutcome,
         clientConnections: clientConnections,
+        activeSessions: activeSessions ?? this.activeSessions,
         mounts: mounts ?? this.mounts,
         androidHostBackend: androidHostBackend ?? this.androidHostBackend,
       );

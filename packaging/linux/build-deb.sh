@@ -8,7 +8,7 @@ umask 022
 #   packaging/linux/build-deb.sh \
 #     --bundle-dir app/build/linux/x64/release/bundle \
 #     --cli-bin core/target/release/crodef-cli \
-#     --output app/dist/crodef-linux-x64.deb \
+#     --output app/dist/crodef-v0.1.0-linux-x64.deb \
 #     [--version 0.1.0] [--arch amd64]
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

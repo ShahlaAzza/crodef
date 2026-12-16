@@ -9,8 +9,8 @@ use crodef_ffi::saf::SafBridgeDispatcher;
 use crodef_ffi::{
     crodef_add_share, crodef_approve_sas_pairing, crodef_client_create, crodef_client_delete,
     crodef_client_mkdir, crodef_client_read_at, crodef_client_readdir, crodef_client_rename,
-    crodef_client_stat, crodef_client_write_at, crodef_desktop_env_status, crodef_get_state_json,
-    crodef_init, crodef_inject_discovered_peer, crodef_join_qr_pairing,
+    crodef_client_stat, crodef_client_write_at, crodef_desktop_env_status, crodef_disconnect_peer,
+    crodef_get_state_json, crodef_init, crodef_inject_discovered_peer, crodef_join_qr_pairing,
     crodef_list_discovered_peers, crodef_list_trusted_devices, crodef_mount_device,
     crodef_remove_discovered_peer, crodef_remove_share, crodef_revoke_device,
     crodef_set_device_name, crodef_set_share_access, crodef_shutdown, crodef_start_host,
@@ -530,6 +530,13 @@ fn ffi_smoke_lifecycle_pairing_sharing_client_fs_and_revocation() {
 
         let state_after = take_json(crodef_get_state_json());
         assert_eq!(assert_ok(&state_after)["host_running"], false);
+        assert_eq!(
+            assert_ok(&state_after)["active_sessions"]
+                .as_array()
+                .unwrap()
+                .len(),
+            0
+        );
 
         let shutdown_res = take_json(crodef_shutdown());
         assert_eq!(assert_ok(&shutdown_res)["shutdown"], true);
@@ -719,7 +726,7 @@ fn ffi_sas_pairing_and_custom_saf_backend_hook() {
             .unwrap(),
         );
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let saf_bytes = rt.block_on(async {
+        let (client, saf_bytes) = rt.block_on(async {
             let mut cfg = crodef_client::CrodefClientConfig::from_identity(
                 crodef_types::DeviceId::new(host_id),
                 vec![format!("127.0.0.1:{host_port}").parse().unwrap()],
@@ -730,10 +737,36 @@ fn ffi_sas_pairing_and_custom_saf_backend_hook() {
             let client = crodef_client::CrodefSftpClient::connect(cfg).await.unwrap();
             use crodef_types::RemoteFsClient;
             let data = client.read_at("/AndroidDCIM/saf_hello.txt", 0, 32).await.unwrap();
-            client.close().await;
-            data
+            (client, data)
         });
         assert_eq!(saf_bytes, b"SAF_OK!");
+
+        // Verify active_sessions observability & crodef_disconnect_peer via C ABI.
+        let active_st = take_json(crodef_get_state_json());
+        let active_sessions = assert_ok(&active_st)["active_sessions"].as_array().unwrap();
+        assert_eq!(active_sessions.len(), 1);
+        assert_eq!(
+            active_sessions[0]["device_id"].as_str(),
+            Some(peer_id.device_id().as_str())
+        );
+        assert_eq!(active_sessions[0]["device_name"].as_str(), Some("SasPeerB"));
+        assert!(active_sessions[0]["remote_addr"].as_str().is_some());
+        assert!(active_sessions[0]["connected_at_unix"].as_u64().unwrap() > 0);
+        assert!(active_sessions[0]["bytes_read"].as_u64().unwrap() >= 7);
+        assert_eq!(active_sessions[0]["bytes_written"].as_u64().unwrap(), 0);
+
+        let disc_res = take_json(crodef_disconnect_peer(
+            cstr(peer_id.device_id().as_str()).as_ptr(),
+        ));
+        assert_eq!(assert_ok(&disc_res)["disconnected"].as_u64().unwrap(), 1);
+
+        let after_disc = take_json(crodef_get_state_json());
+        assert!(assert_ok(&after_disc)["active_sessions"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+
+        rt.block_on(client.close());
 
         // Also test HostStorageBackend custom registration API directly
         struct DummyBackend;

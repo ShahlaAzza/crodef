@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:crodef/models/models.dart';
 import 'package:crodef/services/platform_bridge.dart';
@@ -100,6 +101,44 @@ void main() {
       expect(preview.os, OsType.windows);
       expect(preview.fingerprint, 'AA11-BB22');
       expect(PairingUriPreview.tryParse('https://example.com'), isNull);
+    });
+
+    test('parses optional active_sessions and formats byte counts', () {
+      final stateWithoutSessions = CrodefState.fromJson(const {
+        'device_id': 'node-1',
+        'fingerprint': 'AAAA',
+        'device_name': 'Laptop',
+        'os': 'linux',
+      });
+      expect(stateWithoutSessions.activeSessions, isEmpty);
+
+      final stateWithSessions = CrodefState.fromJson(const {
+        'device_id': 'node-1',
+        'fingerprint': 'AAAA',
+        'device_name': 'Laptop',
+        'os': 'linux',
+        'active_sessions': [
+          {
+            'device_id': 'peer-9',
+            'device_name': 'Pixel-9',
+            'remote_addr': '192.168.1.44:51234',
+            'connected_at_unix': 1700001234,
+            'bytes_read': 2048,
+            'bytes_written': 1048576,
+          },
+        ],
+      });
+      expect(stateWithSessions.activeSessions.length, 1);
+      final s = stateWithSessions.activeSessions.single;
+      expect(s.deviceId, 'peer-9');
+      expect(s.deviceName, 'Pixel-9');
+      expect(s.remoteAddr, '192.168.1.44:51234');
+      expect(s.connectedAtUnix, 1700001234);
+      expect(s.bytesRead, 2048);
+      expect(s.bytesWritten, 1048576);
+      expect(formatBytes(512), '512 B');
+      expect(formatBytes(2048), '2.0 KB');
+      expect(formatBytes(1048576), '1.0 MB');
     });
   });
 
@@ -206,6 +245,74 @@ void main() {
       expect(winCalls[1].$1, 'powershell.exe');
       expect(winCalls[1].$2.join(' '), contains('-Verb RunAs'));
     });
+
+    test('LinuxPlatformBridge uses reload-or-restart and WindowsPlatformBridge uses reg.exe', () async {
+      final linuxCmds = <(String, List<String>)>[];
+      final linux = LinuxPlatformBridge(
+        homeDir: '/home/alice',
+        commandRunner: (exe, args) async {
+          linuxCmds.add((exe, args));
+          return ProcessResult(0, 0, '', '');
+        },
+      );
+      expect(await linux.restartBackgroundService(), isTrue);
+      expect(linuxCmds.single.$1, 'systemctl');
+      expect(linuxCmds.single.$2, ['--user', 'reload-or-restart', 'crodef.service']);
+
+      final winCmds = <(String, List<String>)>[];
+      var regPresent = false;
+      final win = WindowsPlatformBridge(
+        executablePath: r'C:\Program Files\Crodef\crodef.exe',
+        commandRunner: (exe, args) async {
+          winCmds.add((exe, args));
+          if (args.first == 'query') {
+            return ProcessResult(0, regPresent ? 0 : 1, '', '');
+          }
+          if (args.first == 'add') {
+            regPresent = true;
+            return ProcessResult(0, 0, '', '');
+          }
+          if (args.first == 'delete') {
+            regPresent = false;
+            return ProcessResult(0, 0, '', '');
+          }
+          return ProcessResult(0, 1, '', '');
+        },
+      );
+
+      final before = await win.getBackgroundServiceStatus();
+      expect(before.supported, isTrue);
+      expect(before.enabled, isFalse);
+
+      expect(await win.setBackgroundServiceEnabled(true), isTrue);
+      final enabled = await win.getBackgroundServiceStatus();
+      expect(enabled.enabled, isTrue);
+
+      expect(await win.setBackgroundServiceEnabled(false), isTrue);
+      final after = await win.getBackgroundServiceStatus();
+      expect(after.enabled, isFalse);
+
+      expect(winCmds[0].$1, 'reg.exe');
+      expect(winCmds[0].$2, ['query', WindowsPlatformBridge.runRegistryKey, '/v', 'Crodef']);
+      expect(winCmds[1].$2, [
+        'add',
+        WindowsPlatformBridge.runRegistryKey,
+        '/v',
+        'Crodef',
+        '/t',
+        'REG_SZ',
+        '/d',
+        r'"C:\Program Files\Crodef\crodef.exe"',
+        '/f',
+      ]);
+      expect(winCmds[3].$2, [
+        'delete',
+        WindowsPlatformBridge.runRegistryKey,
+        '/v',
+        'Crodef',
+        '/f',
+      ]);
+    });
   });
 
   group('TrayService & CrodefController', () {
@@ -265,6 +372,84 @@ void main() {
         controller.state?.activeTrustedDevices.any((d) => d.id == device.id),
         isFalse,
       );
+    });
+
+    test('CrodefController persists auto-mount, auto-mounts on refresh, hot-reloads on pairing/revoke, and disconnects peers', () async {
+      final tempDir = await Directory.systemTemp.createTemp('crodef_prefs_');
+      addTearDown(() async {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      });
+
+      final initialState = CrodefState(
+        dataDir: tempDir.path,
+        deviceId: 'dev-local-1',
+        fingerprint: 'AAAA-BBBB-CCCC-DDDD',
+        deviceName: 'MyLaptop',
+        os: OsType.linux,
+        hostRunning: true,
+        trustedDevices: const [
+          TrustedDevice(
+            id: 'dev-phone-1',
+            name: 'Pixel-9',
+            os: OsType.android,
+            fingerprint: '1111-2222-3333-4444',
+          ),
+        ],
+        activeSessions: const [
+          ActiveSession(
+            deviceId: 'dev-phone-1',
+            deviceName: 'Pixel-9',
+            remoteAddr: '192.168.1.44:50001',
+            connectedAtUnix: 1700000000,
+            bytesRead: 4096,
+            bytesWritten: 512,
+          ),
+        ],
+      );
+      final backend = FakeCrodefBackend(initialState: initialState);
+      final platform = FakePlatformBridge(
+        simulatedPlatform: CrodefPlatform.linux,
+        backgroundServiceEnabled: true,
+      );
+      final controller = CrodefController(
+        backend: backend,
+        platform: platform,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize(startPolling: false);
+
+      // Enable auto-mount while offline -> saved to disk, not mounted yet.
+      await controller.setAutoMountEnabled('dev-phone-1', true);
+      expect(controller.isAutoMountEnabled('dev-phone-1'), isTrue);
+      expect(backend.mountCalls, isEmpty);
+
+      // Device comes online -> refreshState auto-mounts once.
+      backend.state = backend.state.copyWith(
+        connectedDevices: const ['dev-phone-1'],
+      );
+      await controller.refreshState();
+      expect(backend.mountCalls, ['dev-phone-1']);
+
+      // Subsequent refresh does not duplicate mount.
+      await controller.refreshState();
+      expect(backend.mountCalls, ['dev-phone-1']);
+
+      // Disconnect peer session.
+      expect(await controller.disconnectPeer('dev-phone-1'), isTrue);
+      expect(backend.disconnectCalls, ['dev-phone-1']);
+      expect(controller.state?.activeSessions, isEmpty);
+
+      // Pairing and revocation trigger Linux background service hot-reload.
+      final beforeReloads = platform.restartBackgroundServiceCalls;
+      await controller.joinQrPairing(
+        'crodef://pair?v=1&ip=192.168.1.55&port=22441&fp=CAFE-BABE&tok=abcd&name=NasBox&os=linux',
+      );
+      expect(platform.restartBackgroundServiceCalls, beforeReloads + 1);
+
+      await controller.revokeDevice('dev-phone-1');
+      expect(platform.restartBackgroundServiceCalls, beforeReloads + 2);
+      expect(controller.isAutoMountEnabled('dev-phone-1'), isFalse);
     });
   });
 }

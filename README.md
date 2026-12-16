@@ -8,13 +8,17 @@ Every device acts as both a **Host** (exposing selected local folders through a 
 
 ## Direct Downloads (Latest Release)
 
-| Platform | Package | Direct Download |
-| --- | --- | --- |
-| **Linux (x64, `.deb`)** | Debian/Ubuntu package with `crodef-cli` + `systemd` background boot service | [crodef-linux-x64.deb](https://github.com/ShahlaAzza/crodef/releases/latest/download/crodef-linux-x64.deb) |
-| **Linux (x64, portable)** | Portable tar.gz bundle (requires `fuse3` / `fusermount3`) | [crodef-linux-x64.tar.gz](https://github.com/ShahlaAzza/crodef/releases/latest/download/crodef-linux-x64.tar.gz) |
-| **Windows (x64)** | Portable zip bundle (requires [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases)) | [crodef-windows-x64.zip](https://github.com/ShahlaAzza/crodef/releases/latest/download/crodef-windows-x64.zip) |
-| **Android** | Universal APK (`arm64-v8a` & `x86_64`) | [crodef-android.apk](https://github.com/ShahlaAzza/crodef/releases/latest/download/crodef-android.apk) |
-| **Checksums** | SHA-256 verification file | [SHA256SUMS.txt](https://github.com/ShahlaAzza/crodef/releases/latest/download/SHA256SUMS.txt) |
+Download the latest release assets from **[GitHub Releases (Latest)](https://github.com/ShahlaAzza/crodef/releases/latest)**.
+
+Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename so downloading a new release never overwrites previous downloads or creates duplicate-looking filenames.
+
+| Platform | Package | Filename Pattern | Download |
+| --- | --- | --- | --- |
+| **Linux (x64, `.deb`)** | Debian/Ubuntu package with `crodef-cli` + `systemd` background boot service | `crodef-vX.Y.Z-linux-x64.deb` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
+| **Linux (x64, portable)** | Portable tar.gz bundle (requires `fuse3` / `fusermount3`) | `crodef-vX.Y.Z-linux-x64.tar.gz` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
+| **Windows (x64)** | Portable zip bundle (requires [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases)) | `crodef-vX.Y.Z-windows-x64.zip` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
+| **Android** | Universal APK (`arm64-v8a` & `x86_64`) | `crodef-vX.Y.Z-android.apk` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
+| **Checksums** | SHA-256 verification file | `SHA256SUMS.txt` | [SHA256SUMS.txt](https://github.com/ShahlaAzza/crodef/releases/latest/download/SHA256SUMS.txt) |
 
 ---
 

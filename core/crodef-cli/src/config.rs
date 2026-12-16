@@ -171,6 +171,19 @@ impl CliState {
         save_settings(&self.config_dir.join(DEFAULT_SETTINGS_FILENAME), &self.settings)
     }
 
+    /// Re-reads `settings.json` from disk and replaces `self.settings` in-place.
+    pub fn reload_settings(&mut self) -> Result<()> {
+        let settings_path = self.config_dir.join(DEFAULT_SETTINGS_FILENAME);
+        let settings = if settings_path.exists() {
+            let raw = std::fs::read(&settings_path)?;
+            serde_json::from_slice::<CliSettings>(&raw)?
+        } else {
+            CliSettings::default()
+        };
+        self.settings = settings;
+        Ok(())
+    }
+
     /// Resolves a peer by exact `DeviceId`, unique `DeviceId` prefix, or case-insensitive name.
     pub async fn resolve_trusted_peer(&self, query: &str) -> Result<TrustedDevice> {
         let q = query.trim();

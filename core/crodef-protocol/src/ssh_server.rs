@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crodef_types::{
-    DeviceId, OsType, RemoteShareInfo, Result, TrustStoreBackend, TrustedDevice, VfsRouter,
-    CTRL_CHANNEL_NAME,
+    ActiveSessionInfo, DeviceId, OsType, RemoteShareInfo, Result, TrustStoreBackend, TrustedDevice,
+    VfsRouter, CTRL_CHANNEL_NAME,
 };
 use russh::server::{
     Auth, ChannelOpenHandle, Config as RusshServerConfig, Handler as RusshHandler, Msg,
@@ -22,7 +22,7 @@ use crate::identity::{
     derive_device_id, extract_ed25519_pubkey, lookup_trusted_device_by_pubkey,
     preferred_ssh_algorithms, russh_private_key_from_ed25519_seed,
 };
-use crate::sftp::CrodefSftpHandler;
+use crate::sftp::{CrodefSftpHandler, SessionByteCounters};
 
 #[derive(Debug)]
 pub struct ServerHandlerError(pub russh::Error);
@@ -80,6 +80,10 @@ impl CrodefServerConfig {
 
 struct ActiveConnection {
     device_id: DeviceId,
+    device_name: String,
+    remote_addr: SocketAddr,
+    connected_at_unix: u64,
+    counters: Arc<SessionByteCounters>,
     handle: russh::server::Handle,
     ctrl_updates: Vec<mpsc::Sender<Vec<RemoteShareInfo>>>,
     ctrl_shutdowns: Vec<mpsc::Sender<()>>,
@@ -96,10 +100,15 @@ impl SessionRegistry {
         self.next_conn_id.fetch_add(1, Ordering::Relaxed)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn register_session(
         &self,
         conn_id: u64,
         device_id: DeviceId,
+        device_name: String,
+        remote_addr: SocketAddr,
+        connected_at_unix: u64,
+        counters: Arc<SessionByteCounters>,
         handle: russh::server::Handle,
     ) {
         let mut guard = self.connections.lock().await;
@@ -107,6 +116,10 @@ impl SessionRegistry {
             conn_id,
             ActiveConnection {
                 device_id,
+                device_name,
+                remote_addr,
+                connected_at_unix,
+                counters,
                 handle,
                 ctrl_updates: Vec::new(),
                 ctrl_shutdowns: Vec::new(),
@@ -191,6 +204,28 @@ impl SessionRegistry {
         ids.dedup();
         ids
     }
+
+    async fn active_sessions(&self) -> Vec<ActiveSessionInfo> {
+        let guard = self.connections.lock().await;
+        let mut sessions: Vec<ActiveSessionInfo> = guard
+            .values()
+            .map(|conn| ActiveSessionInfo {
+                device_id: conn.device_id.clone(),
+                device_name: conn.device_name.clone(),
+                remote_addr: conn.remote_addr.to_string(),
+                connected_at_unix: conn.connected_at_unix,
+                bytes_read: conn.counters.bytes_read.load(Ordering::Relaxed),
+                bytes_written: conn.counters.bytes_written.load(Ordering::Relaxed),
+            })
+            .collect();
+        sessions.sort_by(|a, b| {
+            a.connected_at_unix
+                .cmp(&b.connected_at_unix)
+                .then_with(|| a.device_id.cmp(&b.device_id))
+                .then_with(|| a.remote_addr.cmp(&b.remote_addr))
+        });
+        sessions
+    }
 }
 
 /// Handle to a running Crodef SSH2/SFTP server.
@@ -236,6 +271,11 @@ impl CrodefServerHandle {
 
     pub async fn connected_devices(&self) -> Vec<DeviceId> {
         self.registry.connected_devices().await
+    }
+
+    /// Returns a snapshot of all currently active authenticated incoming peer sessions.
+    pub async fn active_sessions(&self) -> Vec<ActiveSessionInfo> {
+        self.registry.active_sessions().await
     }
 
     /// Requests graceful shutdown of the SSH listener and active connections.
@@ -298,10 +338,12 @@ impl CrodefServer {
                                 let cfg = russh_cfg.clone();
                                 let handler = CrodefSshHandler {
                                     conn_id,
+                                    peer_addr,
                                     host_info: host_info.clone(),
                                     trust_store: trust_store.clone(),
                                     vfs: vfs_loop.clone(),
                                     registry: registry_loop.clone(),
+                                    counters: Arc::new(SessionByteCounters::default()),
                                     max_sftp_packet_len,
                                     authenticated_device: None,
                                     channels: HashMap::new(),
@@ -358,10 +400,12 @@ impl CrodefServer {
 
 struct CrodefSshHandler {
     conn_id: u64,
+    peer_addr: SocketAddr,
     host_info: HostControlInfo,
     trust_store: Arc<dyn TrustStoreBackend>,
     vfs: Arc<dyn VfsRouter>,
     registry: Arc<SessionRegistry>,
+    counters: Arc<SessionByteCounters>,
     max_sftp_packet_len: u32,
     authenticated_device: Option<TrustedDevice>,
     channels: HashMap<ChannelId, Channel<Msg>>,
@@ -470,7 +514,15 @@ impl RusshHandler for CrodefSshHandler {
     async fn auth_succeeded(&mut self, session: &mut Session) -> std::result::Result<(), Self::Error> {
         if let Some(ref dev) = self.authenticated_device {
             self.registry
-                .register_session(self.conn_id, dev.id.clone(), session.handle())
+                .register_session(
+                    self.conn_id,
+                    dev.id.clone(),
+                    dev.name.clone(),
+                    self.peer_addr,
+                    now_unix(),
+                    self.counters.clone(),
+                    session.handle(),
+                )
                 .await;
         }
         Ok(())
@@ -586,7 +638,8 @@ impl RusshHandler for CrodefSshHandler {
 
         if name == "sftp" {
             session.channel_success(channel_id)?;
-            let handler = CrodefSftpHandler::new(dev.id, self.vfs.clone());
+            let handler =
+                CrodefSftpHandler::with_counters(dev.id, self.vfs.clone(), self.counters.clone());
             let sftp_cfg = russh_sftp::server::Config {
                 max_client_packet_len: self.max_sftp_packet_len,
             };

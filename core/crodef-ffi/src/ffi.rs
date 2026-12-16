@@ -260,6 +260,20 @@ pub unsafe extern "C" fn crodef_revoke_device(device_id: *const c_char) -> *mut 
     })
 }
 
+/// Disconnects all active incoming host sessions for `device_id` without revoking trust.
+///
+/// # Safety
+/// `device_id` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn crodef_disconnect_peer(device_id: *const c_char) -> *mut c_char {
+    catch_ffi_json(|| {
+        let id = unsafe { c_str_required(device_id, "device_id")? };
+        let node = CrodefNode::global()?;
+        let disconnected = node.disconnect_peer(&id)?;
+        Ok(ok_json(serde_json::json!({ "disconnected": disconnected })))
+    })
+}
+
 /// Mounts a trusted remote device into the native desktop filesystem (`~/Crodef/<Device>` or `\\crodef\<Device>`).
 ///
 /// # Safety

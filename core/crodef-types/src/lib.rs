@@ -7,9 +7,9 @@ pub mod types;
 pub use error::{CrodefError, Result};
 pub use traits::{HostStorageBackend, RemoteFsClient, TrustStoreBackend, VfsRouter};
 pub use types::{
-    AccessLevel, ControlMessage, DeviceId, DiscoveredPeer, OsType, PairingQrPayload,
-    RemoteShareInfo, ShareBackend, ShareId, SharedFolder, TrustedDevice, VfsDirEntry, VfsMetadata,
-    VfsNodeKind, VfsStatFs,
+    AccessLevel, ActiveSessionInfo, ControlMessage, DeviceId, DiscoveredPeer, OsType,
+    PairingQrPayload, RemoteShareInfo, ShareBackend, ShareId, SharedFolder, TrustedDevice,
+    VfsDirEntry, VfsMetadata, VfsNodeKind, VfsStatFs,
 };
 
 /// Canonical Crodef application identifier.
@@ -255,6 +255,20 @@ mod tests {
         assert_eq!(
             serde_json::from_str::<DiscoveredPeer>(&peer_json).unwrap(),
             peer
+        );
+
+        let session = ActiveSessionInfo {
+            device_id: DeviceId::new("1111-2222-3333-4444"),
+            device_name: "ThinkPad X1".into(),
+            remote_addr: "192.168.1.50:54321".into(),
+            connected_at_unix: 1_730_000_600,
+            bytes_read: 4096,
+            bytes_written: 1024,
+        };
+        let session_json = serde_json::to_string(&session).unwrap();
+        assert_eq!(
+            serde_json::from_str::<ActiveSessionInfo>(&session_json).unwrap(),
+            session
         );
 
         let msgs = vec![

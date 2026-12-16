@@ -24,5 +24,7 @@ pub use pairing::{
     PairingServer, PairingWindowConfig, PairingWindowHandle, SasApprovalHandler, SasPrompt,
     SasRole, DEFAULT_PAIR_IDLE_TIMEOUT, MAX_PAIR_FRAME_BYTES,
 };
-pub use sftp::{normalize_virtual_path, vfs_metadata_to_sftp_attrs, CrodefSftpHandler};
+pub use sftp::{
+    normalize_virtual_path, vfs_metadata_to_sftp_attrs, CrodefSftpHandler, SessionByteCounters,
+};
 pub use ssh_server::{CrodefServer, CrodefServerConfig, CrodefServerHandle};
