@@ -1,5 +1,3 @@
-import 'dart:typed_data';
-
 import 'package:crodef/models/models.dart';
 import 'package:crodef/services/crodef_backend.dart';
 import 'package:crodef/services/platform_bridge.dart';
