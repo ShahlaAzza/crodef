@@ -24,14 +24,47 @@ class PickedFolder {
   String get location => path ?? treeUri ?? displayName;
 }
 
+/// Status of the Linux systemd user background daemon (`crodef.service`).
+class BackgroundServiceStatus {
+  const BackgroundServiceStatus({
+    required this.supported,
+    required this.enabled,
+    required this.active,
+    this.lingerEnabled = false,
+  });
+
+  const BackgroundServiceStatus.unsupported()
+      : supported = false,
+        enabled = false,
+        active = false,
+        lingerEnabled = false;
+
+  final bool supported;
+  final bool enabled;
+  final bool active;
+  final bool lingerEnabled;
+}
+
 /// Launches an external process; returns `true` when it started successfully.
 typedef ProcessLauncher = Future<bool> Function(
   String executable,
   List<String> arguments,
 );
 
+/// Runs a short-lived system command and returns its exit code & output.
+typedef CommandRunner = Future<ProcessResult> Function(
+  String executable,
+  List<String> arguments,
+);
+
 /// Opens a native directory picker; returns the chosen path or `null`.
 typedef DirectoryPicker = Future<String?> Function();
+
+Future<ProcessResult> _defaultCommandRunner(
+  String executable,
+  List<String> arguments,
+) =>
+    Process.run(executable, arguments, runInShell: false);
 
 Future<bool> _defaultLauncher(String executable, List<String> arguments) async {
   try {
@@ -118,6 +151,16 @@ abstract class PlatformBridge {
 
   /// Windows: opens the WinFsp download page.
   Future<bool> openWinFspDownload() async => false;
+
+  /// Linux: checks whether `crodef.service` is installed, enabled, and active.
+  Future<BackgroundServiceStatus> getBackgroundServiceStatus() async =>
+      const BackgroundServiceStatus.unsupported();
+
+  /// Linux: enables/starts or disables/stops `crodef.service` (and enables linger on enable).
+  Future<bool> setBackgroundServiceEnabled(bool enable) async => false;
+
+  /// Linux: restarts `crodef.service` so it reloads updated shares/devices/settings.
+  Future<bool> restartBackgroundService() async => false;
 }
 
 String _basename(String path) {
@@ -228,19 +271,28 @@ class AndroidPlatformBridge extends PlatformBridge {
       (await _invoke<bool>('stopNsdDiscovery')) ?? false;
 }
 
-/// Linux bridge: `xdg-open ~/Crodef/<Device>` + GTK folder picker.
+/// Linux bridge: `xdg-open ~/Crodef/<Device>`, GTK folder picker, and `systemd --user` control.
 class LinuxPlatformBridge extends PlatformBridge {
   LinuxPlatformBridge({
     ProcessLauncher? launcher,
+    CommandRunner? commandRunner,
     DirectoryPicker? directoryPicker,
     String? homeDir,
+    String? username,
   })  : launcher = launcher ?? _defaultLauncher,
+        commandRunner = commandRunner ?? _defaultCommandRunner,
         directoryPicker = directoryPicker ?? _defaultDirectoryPicker,
-        homeDir = homeDir ?? Platform.environment['HOME'] ?? '/tmp';
+        homeDir = homeDir ?? Platform.environment['HOME'] ?? '/tmp',
+        username = username ?? Platform.environment['USER'] ?? '';
+
+  static const String serviceName = 'crodef.service';
+  static const String systemUnitPath = '/usr/lib/systemd/user/crodef.service';
 
   final ProcessLauncher launcher;
+  final CommandRunner commandRunner;
   final DirectoryPicker directoryPicker;
   final String homeDir;
+  final String username;
 
   @override
   CrodefPlatform get platform => CrodefPlatform.linux;
@@ -278,6 +330,89 @@ class LinuxPlatformBridge extends PlatformBridge {
       // Best-effort: xdg-open will report missing dirs itself.
     }
     return launcher('xdg-open', [mountRoot]);
+  }
+
+  Future<bool> _hasSystemdUnit() async {
+    if (File(systemUnitPath).existsSync() ||
+        File('$homeDir/.config/systemd/user/$serviceName').existsSync()) {
+      return true;
+    }
+    try {
+      final res = await commandRunner('systemctl', ['--user', 'cat', serviceName]);
+      return res.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<BackgroundServiceStatus> getBackgroundServiceStatus() async {
+    if (!await _hasSystemdUnit()) {
+      return const BackgroundServiceStatus.unsupported();
+    }
+    try {
+      final enabledRes = await commandRunner(
+        'systemctl',
+        ['--user', 'is-enabled', serviceName],
+      );
+      final activeRes = await commandRunner(
+        'systemctl',
+        ['--user', 'is-active', serviceName],
+      );
+      final lingerEnabled = username.isNotEmpty &&
+          File('/var/lib/systemd/linger/$username').existsSync();
+      return BackgroundServiceStatus(
+        supported: true,
+        enabled: enabledRes.exitCode == 0,
+        active: activeRes.exitCode == 0,
+        lingerEnabled: lingerEnabled,
+      );
+    } catch (_) {
+      return const BackgroundServiceStatus.unsupported();
+    }
+  }
+
+  @override
+  Future<bool> setBackgroundServiceEnabled(bool enable) async {
+    try {
+      if (enable) {
+        await commandRunner('systemctl', ['--user', 'daemon-reload']);
+        final res = await commandRunner(
+          'systemctl',
+          ['--user', 'enable', '--now', serviceName],
+        );
+        if (res.exitCode != 0) return false;
+        if (username.isNotEmpty) {
+          try {
+            await commandRunner('loginctl', ['enable-linger', username]);
+          } catch (_) {
+            // Best-effort: linger may already be enabled by the .deb postinst script.
+          }
+        }
+        return true;
+      } else {
+        final res = await commandRunner(
+          'systemctl',
+          ['--user', 'disable', '--now', serviceName],
+        );
+        return res.exitCode == 0;
+      }
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @override
+  Future<bool> restartBackgroundService() async {
+    try {
+      final res = await commandRunner(
+        'systemctl',
+        ['--user', 'restart', serviceName],
+      );
+      return res.exitCode == 0;
+    } catch (_) {
+      return false;
+    }
   }
 }
 

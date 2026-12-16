@@ -291,13 +291,28 @@ void main() {
       await tester.pumpAndSettle();
       expect(backend.setDeviceNameCalls, ['CrodefBox']);
 
-      // Linux FUSE3 card visible.
+      // Toggle Linux background service on boot.
       final settingsScrollable = find
           .descendant(
             of: find.byKey(const Key('settings_list')),
             matching: find.byType(Scrollable),
           )
           .first;
+      final bgSwitch = find.byKey(const Key('linux_background_service_switch'));
+      await tester.scrollUntilVisible(
+        bgSwitch,
+        150,
+        scrollable: settingsScrollable,
+      );
+      expect(bgSwitch, findsOneWidget);
+      await tester.tap(bgSwitch);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Active (crodef.service)'),
+        findsOneWidget,
+      );
+
+      // Linux FUSE3 card visible.
       await tester.scrollUntilVisible(
         find.byKey(const Key('linux_fuse_card')),
         200,

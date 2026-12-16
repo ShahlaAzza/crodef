@@ -130,6 +130,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
     CrodefState? state,
   ) {
     final hostRunning = state?.hostRunning ?? false;
+    final isLinux = ctrl.platform.platform == CrodefPlatform.linux;
+    final bg = ctrl.backgroundServiceStatus;
     final theme = Theme.of(context);
     return Card(
       child: Padding(
@@ -150,11 +152,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
               subtitle: Text(
                 hostRunning
                     ? 'Listening on port ${state?.sftpPort ?? 22440}'
-                    : 'Stopped — local shares are not advertised',
+                    : (isLinux && bg.active)
+                        ? 'Managed by background daemon (crodef.service) on port ${state?.sftpPort ?? 22440}'
+                        : 'Stopped — local shares are not advertised',
               ),
               value: hostRunning,
               onChanged: ctrl.busy ? null : ctrl.toggleHostSharing,
             ),
+            if (isLinux) ...[
+              const Divider(),
+              SwitchListTile(
+                key: const Key('linux_background_service_switch'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Start in Background on Boot'),
+                subtitle: Text(
+                  !bg.supported
+                      ? 'Install the .deb package to enable the systemd background service'
+                      : bg.active
+                          ? 'Active (crodef.service) — starts automatically at boot even before login'
+                          : bg.enabled
+                              ? 'Enabled for boot (crodef.service)'
+                              : 'Disabled — runs only while the Crodef app is open',
+                ),
+                value: bg.enabled || bg.active,
+                onChanged: (ctrl.busy || !bg.supported)
+                    ? null
+                    : ctrl.toggleBackgroundService,
+              ),
+            ],
             if (ctrl.platform.isAndroid) ...[
               const Divider(),
               Row(

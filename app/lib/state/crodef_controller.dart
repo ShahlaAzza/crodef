@@ -33,6 +33,8 @@ class CrodefController extends ChangeNotifier {
 
   bool _hasAllFilesAccess = false;
   int _androidIdleTimeoutMinutes = 15;
+  BackgroundServiceStatus _backgroundServiceStatus =
+      const BackgroundServiceStatus.unsupported();
 
   PairingQrSession? _activeQr;
   int _qrSecondsRemaining = 0;
@@ -52,6 +54,8 @@ class CrodefController extends ChangeNotifier {
 
   bool get hasAllFilesAccess => _hasAllFilesAccess;
   int get androidIdleTimeoutMinutes => _androidIdleTimeoutMinutes;
+  BackgroundServiceStatus get backgroundServiceStatus =>
+      _backgroundServiceStatus;
 
   PairingQrSession? get activeQr => _activeQr;
   int get qrSecondsRemaining => _qrSecondsRemaining;
@@ -111,6 +115,10 @@ class CrodefController extends ChangeNotifier {
       if (platform.isDesktop) {
         final envRes = await backend.desktopEnvStatus();
         if (envRes.isOk) _desktopEnv = envRes.dataOrNull;
+        if (platform.platform == CrodefPlatform.linux) {
+          _backgroundServiceStatus =
+              await platform.getBackgroundServiceStatus();
+        }
         await _initTray();
       }
 
@@ -204,13 +212,58 @@ class CrodefController extends ChangeNotifier {
     return _runBusy(() async {
       final res = await backend.setDeviceName(trimmed);
       final ok = _applyResult(res, (s) => _state = s);
-      if (ok) _statusMessage = 'Device name updated to "$trimmed"';
+      if (ok) {
+        await _restartBackgroundServiceIfActive();
+        _statusMessage = 'Device name updated to "$trimmed"';
+      }
       return ok;
     });
   }
 
+  Future<void> refreshBackgroundServiceStatus() async {
+    if (platform.platform != CrodefPlatform.linux) return;
+    _backgroundServiceStatus = await platform.getBackgroundServiceStatus();
+    _notify();
+  }
+
+  Future<void> _restartBackgroundServiceIfActive() async {
+    if (platform.platform == CrodefPlatform.linux &&
+        _backgroundServiceStatus.active) {
+      await platform.restartBackgroundService();
+      _backgroundServiceStatus = await platform.getBackgroundServiceStatus();
+    }
+  }
+
+  Future<bool> toggleBackgroundService(bool enable) => _runBusy(() async {
+        if (platform.platform != CrodefPlatform.linux) return false;
+        if (enable && (_state?.hostRunning ?? false)) {
+          // Release the SFTP port from the in-process GUI host before starting crodef.service.
+          await backend.stopHost();
+        }
+        final ok = await platform.setBackgroundServiceEnabled(enable);
+        _backgroundServiceStatus = await platform.getBackgroundServiceStatus();
+        await refreshState(silent: true);
+        if (ok) {
+          _statusMessage = enable
+              ? 'Background service enabled (starts automatically at boot)'
+              : 'Background service disabled';
+        } else {
+          _errorMessage = enable
+              ? 'Failed to enable crodef.service (ensure the .deb package is installed)'
+              : 'Failed to disable crodef.service';
+        }
+        return ok;
+      });
+
   Future<bool> toggleHostSharing(bool enable) => _runBusy(() async {
         if (enable) {
+          if (platform.platform == CrodefPlatform.linux &&
+              _backgroundServiceStatus.active) {
+            // Stop the systemd daemon first so the GUI host can bind the SFTP port cleanly.
+            await platform.setBackgroundServiceEnabled(false);
+            _backgroundServiceStatus =
+                await platform.getBackgroundServiceStatus();
+          }
           final res = await backend.startHost();
           if (!res.isOk) {
             _errorMessage = res.errorOrNull?.message;
@@ -312,6 +365,7 @@ class CrodefController extends ChangeNotifier {
       if (res.isOk) {
         created = res.dataOrNull;
         await refreshState(silent: true);
+        await _restartBackgroundServiceIfActive();
         _statusMessage = 'Added share "${created!.name}"';
         return true;
       }
@@ -335,6 +389,7 @@ class CrodefController extends ChangeNotifier {
         return false;
       }
       await refreshState(silent: true);
+      await _restartBackgroundServiceIfActive();
       _statusMessage = 'Renamed share to "$trimmed"';
       return true;
     });
@@ -348,6 +403,7 @@ class CrodefController extends ChangeNotifier {
           return false;
         }
         await refreshState(silent: true);
+        await _restartBackgroundServiceIfActive();
         return true;
       });
 
@@ -363,6 +419,7 @@ class CrodefController extends ChangeNotifier {
           return false;
         }
         await refreshState(silent: true);
+        await _restartBackgroundServiceIfActive();
         return true;
       });
 
@@ -373,6 +430,7 @@ class CrodefController extends ChangeNotifier {
           return false;
         }
         await refreshState(silent: true);
+        await _restartBackgroundServiceIfActive();
         _statusMessage = 'Removed shared folder';
         return true;
       });

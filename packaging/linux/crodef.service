@@ -1,0 +1,15 @@
+[Unit]
+Description=Crodef Headless P2P Filesystem Daemon
+Documentation=https://github.com/ShahlaAzza/crodef
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStartPre=/bin/sh -c '[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/crodef/identity.key" ] || /usr/bin/crodef-cli init'
+ExecStart=/usr/bin/crodef-cli serve
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

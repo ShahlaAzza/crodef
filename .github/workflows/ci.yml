@@ -41,14 +41,16 @@ jobs:
       - name: Run workspace tests (pure-Rust, no libfuse3-dev)
         run: cargo test --workspace
 
-      - name: Build crodef-ffi release shared library
-        run: cargo build -p crodef-ffi --release
+      - name: Build crodef-ffi and crodef-cli release binaries
+        run: cargo build -p crodef-ffi -p crodef-cli --release
 
-      - name: Upload Linux FFI artifact
+      - name: Upload Linux FFI and CLI artifacts
         uses: actions/upload-artifact@v4
         with:
           name: crodef-ffi-linux
-          path: core/target/release/libcrodef_ffi.so
+          path: |
+            core/target/release/libcrodef_ffi.so
+            core/target/release/crodef-cli
           if-no-files-found: error
 
   rust-windows:
@@ -234,19 +236,31 @@ jobs:
       - name: Fetch Flutter dependencies
         run: flutter pub get
 
-      - name: Build Linux release bundle
+      - name: Build Linux release bundle (.deb and .tar.gz)
         run: |
           flutter build linux --release
           mkdir -p build/linux/x64/release/bundle/lib
           cp -f ../core/target/release/libcrodef_ffi.so build/linux/x64/release/bundle/lib/libcrodef_ffi.so
+          chmod +x ../core/target/release/crodef-cli
           mkdir -p dist
           tar -C build/linux/x64/release -czf dist/crodef-linux-x64.tar.gz --transform='s,^bundle,crodef,' bundle
+          DEB_VERSION=""
+          if [[ "${GITHUB_REF_NAME:-}" == v* ]]; then
+            DEB_VERSION="${GITHUB_REF_NAME#v}"
+          fi
+          ../packaging/linux/build-deb.sh \
+            --bundle-dir build/linux/x64/release/bundle \
+            --cli-bin ../core/target/release/crodef-cli \
+            --output dist/crodef-linux-x64.deb \
+            ${DEB_VERSION:+--version "${DEB_VERSION}"}
 
-      - name: Upload Linux release bundle
+      - name: Upload Linux release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: crodef-linux-release
-          path: app/dist/crodef-linux-x64.tar.gz
+          path: |
+            app/dist/crodef-linux-x64.deb
+            app/dist/crodef-linux-x64.tar.gz
           if-no-files-found: error
 
   flutter-build-windows:
@@ -370,11 +384,11 @@ jobs:
       - name: Verify artifacts and generate SHA256SUMS.txt
         run: |
           set -euo pipefail
-          for f in crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk; do
+          for f in crodef-linux-x64.deb crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk; do
             test -s "release-assets/$f"
           done
           cd release-assets
-          sha256sum crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk > SHA256SUMS.txt
+          sha256sum crodef-linux-x64.deb crodef-linux-x64.tar.gz crodef-windows-x64.zip crodef-android.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
@@ -388,19 +402,22 @@ jobs:
           cat > "${NOTES_FILE}" <<'EOF'
           ## Crodef __TAG__ — 3-OS Direct Downloads
 
-          - **Linux (x64):** [crodef-linux-x64.tar.gz](https://github.com/__REPO__/releases/download/__TAG__/crodef-linux-x64.tar.gz)
+          - **Linux (x64, Debian/Ubuntu `.deb` — recommended):** [crodef-linux-x64.deb](https://github.com/__REPO__/releases/download/__TAG__/crodef-linux-x64.deb)
+          - **Linux (x64, portable `.tar.gz`):** [crodef-linux-x64.tar.gz](https://github.com/__REPO__/releases/download/__TAG__/crodef-linux-x64.tar.gz)
           - **Windows (x64):** [crodef-windows-x64.zip](https://github.com/__REPO__/releases/download/__TAG__/crodef-windows-x64.zip)
           - **Android (APK, arm64-v8a & x86_64):** [crodef-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-android.apk)
           - **Checksums:** [SHA256SUMS.txt](https://github.com/__REPO__/releases/download/__TAG__/SHA256SUMS.txt)
 
           ### Quick Usage Notes
-          - **Linux:** Ensure `fuse3` (`fusermount3` and `/dev/fuse`) is installed on your system. Extract `crodef-linux-x64.tar.gz` and run `./crodef/crodef`. Mounts appear at `~/Crodef/<DeviceName>`.
+          - **Linux (`.deb`):** Install with `sudo apt install ./crodef-linux-x64.deb`. Installs the desktop GUI (`crodef`), headless daemon (`crodef-cli`), and enables `crodef.service` with lingering so Crodef starts automatically in the background at boot (even before login). You can toggle background startup anytime under **Settings → Host Sharing & Service**.
+          - **Linux (`.tar.gz`):** Ensure `fuse3` (`fusermount3` and `/dev/fuse`) is installed on your system. Extract `crodef-linux-x64.tar.gz` and run `./crodef/crodef`. Mounts appear at `~/Crodef/<DeviceName>`.
           - **Windows:** Install [WinFsp 2.1+](https://github.com/winfsp/winfsp/releases) before launching `crodef.exe` from the extracted `crodef-windows-x64.zip` folder. Remote shares integrate at `\\crodef\<DeviceName>`.
           - **Android:** Install `crodef-android.apk` (enable *Install unknown apps* if prompted). Remote devices appear in the Android System Files app via `CrodefDocumentsProvider`.
           EOF
           sed -i "s|__TAG__|${TAG}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"
 
           ASSETS=(
+            "release-assets/crodef-linux-x64.deb"
             "release-assets/crodef-linux-x64.tar.gz"
             "release-assets/crodef-windows-x64.zip"
             "release-assets/crodef-android.apk"

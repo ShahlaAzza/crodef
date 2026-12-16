@@ -472,11 +472,17 @@ class FakePlatformBridge extends PlatformBridge {
       path: '/home/user/Photos',
     ),
     this.allFilesAccess = false,
+    this.backgroundServiceSupported = true,
+    this.backgroundServiceEnabled = false,
   });
 
   final CrodefPlatform simulatedPlatform;
   PickedFolder? pickedFolder;
   bool allFilesAccess;
+  bool backgroundServiceSupported;
+  bool backgroundServiceEnabled;
+  final List<bool> setBackgroundServiceCalls = [];
+  int restartBackgroundServiceCalls = 0;
   final List<String> openedTargets = [];
   int startHostServiceCalls = 0;
   int? lastIdleTimeoutMs;
@@ -560,6 +566,34 @@ class FakePlatformBridge extends PlatformBridge {
   Future<bool> launchFirewallHelper(String command) async {
     firewallLaunchCalls++;
     return true;
+  }
+
+  @override
+  Future<BackgroundServiceStatus> getBackgroundServiceStatus() async {
+    if (simulatedPlatform != CrodefPlatform.linux ||
+        !backgroundServiceSupported) {
+      return const BackgroundServiceStatus.unsupported();
+    }
+    return BackgroundServiceStatus(
+      supported: true,
+      enabled: backgroundServiceEnabled,
+      active: backgroundServiceEnabled,
+      lingerEnabled: backgroundServiceEnabled,
+    );
+  }
+
+  @override
+  Future<bool> setBackgroundServiceEnabled(bool enable) async {
+    setBackgroundServiceCalls.add(enable);
+    if (!backgroundServiceSupported) return false;
+    backgroundServiceEnabled = enable;
+    return true;
+  }
+
+  @override
+  Future<bool> restartBackgroundService() async {
+    restartBackgroundServiceCalls++;
+    return backgroundServiceEnabled;
   }
 }
 

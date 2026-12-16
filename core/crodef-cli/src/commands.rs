@@ -775,11 +775,29 @@ async fn cmd_serve(config_dir: PathBuf, args: ServeArgs) -> Result<()> {
         });
     }
 
-    let _ = tokio::signal::ctrl_c().await;
+    wait_for_shutdown_signal().await;
     println!("\nShutting down Crodef server...");
     discovery.shutdown();
     server.shutdown();
     Ok(())
+}
+
+async fn wait_for_shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut sigterm) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = sigterm.recv() => {}
+                }
+                return;
+            }
+            Err(_) => {}
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
 }
 
 async fn cmd_discover(config_dir: PathBuf, args: DiscoverArgs) -> Result<()> {

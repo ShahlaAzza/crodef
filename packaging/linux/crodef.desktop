@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Crodef
+GenericName=Cross-Device Filesystem
+Comment=LAN-only cross-device P2P filesystem
+Exec=/usr/bin/crodef
+Icon=crodef
+Terminal=false
+Categories=Network;FileTransfer;Utility;
+StartupWMClass=crodef
+Keywords=filesystem;lan;sftp;p2p;share;crodef;
