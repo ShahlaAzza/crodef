@@ -29,6 +29,20 @@ void main() {
     return ctrl;
   }
 
+  Future<void> scrollAndReveal(
+    WidgetTester tester,
+    Finder finder,
+    double delta, {
+    required Finder scrollable,
+  }) async {
+    await tester.scrollUntilVisible(
+      finder,
+      delta,
+      scrollable: scrollable,
+    );
+    await tester.pumpAndSettle();
+  }
+
   group('DevicesScreen & platform action labels', () {
     testWidgets('shows devices, mount toggle, Buka di Files, and + Pair FAB', (
       tester,
@@ -90,9 +104,9 @@ void main() {
     testWidgets('toggles auto-mount chip and browses/downloads remote files', (
       tester,
     ) async {
-      final tempDir = await Directory.systemTemp.createTemp('crodef_dl_test_');
-      addTearDown(() async {
-        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      final tempDir = Directory.systemTemp.createTempSync('crodef_dl_test_');
+      addTearDown(() {
+        if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
       });
 
       final backend = FakeCrodefBackend();
@@ -139,6 +153,10 @@ void main() {
             controller: ctrl,
             device: dev,
             downloadDirResolver: () async => tempDir,
+            fileWriter: (file, bytes) {
+              file.writeAsBytesSync(bytes);
+              return Future<void>.value();
+            },
           ),
         ),
       );
@@ -154,7 +172,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(bridge.openedLocalFiles.length, 1);
       final saved = File(bridge.openedLocalFiles.single);
-      expect(await saved.readAsString(), 'hello world');
+      expect(saved.readAsStringSync(), 'hello world');
 
       // Navigate back to root via breadcrumb.
       await tester.tap(find.byKey(const Key('crumb_/')));
@@ -384,7 +402,8 @@ void main() {
           )
           .first;
       final bgSwitch = find.byKey(const Key('linux_background_service_switch'));
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         bgSwitch,
         150,
         scrollable: settingsScrollable,
@@ -398,7 +417,8 @@ void main() {
       );
 
       // Linux FUSE3 card visible.
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('linux_fuse_card')),
         200,
         scrollable: settingsScrollable,
@@ -407,7 +427,8 @@ void main() {
       expect(find.text('/dev/fuse: Available'), findsOneWidget);
 
       // Revoke Pixel-9 with confirmation dialog.
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('revoke_device_dev-phone-1')),
         -200,
         scrollable: settingsScrollable,
@@ -439,13 +460,12 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('all_files_access_switch')),
         150,
         scrollable: androidSettingsScroll,
       );
-      await tester.drag(androidSettingsScroll, const Offset(0, -160));
-      await tester.pumpAndSettle();
       expect(find.text('Android Storage Mode'), findsOneWidget);
       expect(find.textContaining('SAF (Storage Access Framework) is the default'), findsOneWidget);
       await tester.tap(find.byKey(const Key('all_files_access_switch')));
@@ -480,14 +500,16 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('windows_winfsp_card')),
         250,
         scrollable: winSettingsScroll,
       );
       expect(find.text('Windows WinFsp & Private Firewall'), findsOneWidget);
       expect(find.text('WinFsp: Installed (2.1)'), findsOneWidget);
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('apply_windows_firewall_button')),
         150,
         scrollable: winSettingsScroll,
@@ -497,7 +519,8 @@ void main() {
       expect(winBridge.firewallLaunchCalls, 1);
 
       // Toggle Start with Windows switch.
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('windows_startup_switch')),
         -250,
         scrollable: winSettingsScroll,
@@ -537,7 +560,8 @@ void main() {
             matching: find.byType(Scrollable),
           )
           .first;
-      await tester.scrollUntilVisible(
+      await scrollAndReveal(
+        tester,
         find.byKey(const Key('active_sessions_card')),
         150,
         scrollable: settingsScroll,
@@ -545,11 +569,6 @@ void main() {
       expect(find.text('Active Sessions (1)'), findsOneWidget);
       expect(find.textContaining('Read 4.0 KB'), findsOneWidget);
 
-      await tester.scrollUntilVisible(
-        find.byKey(const Key('disconnect_peer_dev-phone-1')),
-        150,
-        scrollable: settingsScroll,
-      );
       await tester.tap(find.byKey(const Key('disconnect_peer_dev-phone-1')));
       await tester.pumpAndSettle();
       expect(backend.disconnectCalls, ['dev-phone-1']);

@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -16,6 +17,7 @@ class RemoteBrowserScreen extends StatefulWidget {
     required this.device,
     this.initialPath = '/',
     this.downloadDirResolver,
+    this.fileWriter,
   });
 
   final CrodefController controller;
@@ -24,6 +26,10 @@ class RemoteBrowserScreen extends StatefulWidget {
 
   /// Optional override for where downloaded files are saved (useful in tests).
   final Future<Directory> Function()? downloadDirResolver;
+
+  /// Optional override for persisting downloaded bytes to [file] (useful in
+  /// widget tests running under `FakeAsync` without async `dart:io` sinks).
+  final Future<void> Function(File file, Uint8List bytes)? fileWriter;
 
   @override
   State<RemoteBrowserScreen> createState() => _RemoteBrowserScreenState();
@@ -43,7 +49,7 @@ class _RemoteBrowserScreenState extends State<RemoteBrowserScreen> {
   void initState() {
     super.initState();
     _currentPath = _normalizePath(widget.initialPath);
-    unawaited(_loadDirectory(_currentPath));
+    unawaited(_loadDirectory(_currentPath, initial: true));
   }
 
   static String _normalizePath(String path) {
@@ -79,13 +85,19 @@ class _RemoteBrowserScreenState extends State<RemoteBrowserScreen> {
     return crumbs;
   }
 
-  Future<void> _loadDirectory(String path) async {
+  Future<void> _loadDirectory(String path, {bool initial = false}) async {
     final normalized = _normalizePath(path);
-    setState(() {
+    if (initial) {
       _currentPath = normalized;
       _loading = true;
       _error = null;
-    });
+    } else {
+      setState(() {
+        _currentPath = normalized;
+        _loading = true;
+        _error = null;
+      });
+    }
 
     final res = await widget.controller.backend.clientReaddir(
       widget.device.id,
@@ -117,7 +129,9 @@ class _RemoteBrowserScreenState extends State<RemoteBrowserScreen> {
     final custom = widget.downloadDirResolver;
     if (custom != null) {
       final dir = await custom();
-      await dir.create(recursive: true);
+      if (!dir.existsSync()) {
+        await dir.create(recursive: true);
+      }
       return dir;
     }
 
@@ -173,7 +187,9 @@ class _RemoteBrowserScreenState extends State<RemoteBrowserScreen> {
       final dir = await _resolveDownloadDirectory();
       final safeName = entry.name.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
       final outFile = File('${dir.path}${Platform.pathSeparator}$safeName');
-      final sink = outFile.openWrite();
+      final customWriter = widget.fileWriter;
+      final sink = customWriter == null ? outFile.openWrite() : null;
+      final buffer = customWriter == null ? null : BytesBuilder(copy: false);
 
       var offset = 0;
       try {
@@ -195,7 +211,11 @@ class _RemoteBrowserScreenState extends State<RemoteBrowserScreen> {
           }
           final chunk = readRes.valueOrThrow.bytes;
           if (chunk.isEmpty) break;
-          sink.add(chunk);
+          if (sink != null) {
+            sink.add(chunk);
+          } else {
+            buffer!.add(chunk);
+          }
           offset += chunk.length;
           if (mounted) {
             setState(() {
@@ -205,9 +225,13 @@ class _RemoteBrowserScreenState extends State<RemoteBrowserScreen> {
           }
           if (chunk.length < _chunkSize && totalSize <= 0) break;
         }
-        await sink.flush();
+        if (sink != null) {
+          await sink.flush();
+        } else {
+          await customWriter!(outFile, buffer!.takeBytes());
+        }
       } finally {
-        await sink.close();
+        await sink?.close();
       }
 
       if (!mounted) return;
