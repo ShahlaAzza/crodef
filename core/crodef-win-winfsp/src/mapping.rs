@@ -360,11 +360,15 @@ pub fn vfs_to_windows_path(vfs_path: &str) -> Result<String> {
         } => {
             let mut parts = Vec::new();
             parts.push(escape_windows_component(&share_name)?);
-            for comp in rel_path.components() {
-                let s = comp.as_os_str().to_str().ok_or_else(|| {
+            if !rel_path.as_os_str().is_empty() {
+                // Split on `/` rather than `Path::components()` so Windows does not
+                // misinterpret a POSIX filename containing `:` (e.g. `a:b`) as a drive prefix.
+                let rel_str = rel_path.to_str().ok_or_else(|| {
                     CrodefError::InvalidInput("VFS path component must be valid UTF-8".into())
                 })?;
-                parts.push(escape_windows_component(s)?);
+                for seg in rel_str.split('/').filter(|s| !s.is_empty()) {
+                    parts.push(escape_windows_component(seg)?);
+                }
             }
             Ok(format!("\\{}", parts.join("\\")))
         }

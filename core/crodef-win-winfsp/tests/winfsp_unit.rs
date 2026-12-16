@@ -233,6 +233,10 @@ fn bidirectional_path_mapping_and_collision_free_escaping() {
         );
         let back = windows_to_vfs_path(&win).unwrap();
         assert_eq!(back, vfs);
+
+        let nested_vfs = format!("/Docs/sub/{name}");
+        let nested_win = vfs_to_windows_path(&nested_vfs).unwrap();
+        assert_eq!(windows_to_vfs_path(&nested_win).unwrap(), nested_vfs);
     }
 
     // Traversal, NUL, dot segments, raw forbidden chars, and non-canonical fake escapes must fail.

@@ -27,11 +27,10 @@ pub fn normalize_virtual_path(raw: &str) -> Result<String> {
             rel_path,
         } => {
             let mut out = format!("/{share_name}");
-            for comp in rel_path.components() {
-                if let std::path::Component::Normal(s) = comp {
-                    out.push('/');
-                    out.push_str(&s.to_string_lossy());
-                }
+            let rel_lossy = rel_path.to_string_lossy();
+            for seg in rel_lossy.split('/').filter(|s| !s.is_empty()) {
+                out.push('/');
+                out.push_str(seg);
             }
             Ok(out)
         }
