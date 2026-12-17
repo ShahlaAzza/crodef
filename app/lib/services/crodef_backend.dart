@@ -151,6 +151,16 @@ abstract class CrodefBackend {
   Future<CrodefResult<bool>> unmountDevice(String deviceId);
   Future<CrodefResult<DesktopEnvStatus>> desktopEnvStatus();
 
+  // ---- Local folder mirrors & WebDAV Hub ------------------------------------
+  Future<CrodefResult<MirrorStatus>> configureMirror(MirrorConfigInput config);
+  Future<CrodefResult<bool>> removeMirror(
+    String deviceId, {
+    bool deleteLocalFiles = false,
+  });
+  Future<CrodefResult<MirrorStatus>> syncMirrorNow(String deviceId);
+  Future<CrodefResult<List<MirrorStatus>>> listMirrors();
+  Future<CrodefResult<WebDavHubInfo>> rotateWebdavPassword();
+
   // ---- Client FS ------------------------------------------------------------
   Future<CrodefResult<VfsMetadata>> clientStat(String deviceId, String vpath);
   Future<CrodefResult<List<VfsDirEntry>>> clientReaddir(

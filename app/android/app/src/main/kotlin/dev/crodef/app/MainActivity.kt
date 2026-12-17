@@ -5,8 +5,11 @@ import android.content.Intent
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.drawable.Icon
+import android.media.MediaScannerConnection
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.provider.DocumentsContract
 import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
@@ -14,6 +17,7 @@ import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import org.json.JSONObject
+import java.io.File
 import java.util.concurrent.Executors
 
 /**
@@ -61,6 +65,11 @@ class MainActivity : FlutterActivity() {
             "initNode" -> {
                 val ok = CrodefNativeBridge.ensureInitialized(this)
                 if (ok) {
+                    if (CrodefNativeBridge.activeMountCount() > 0 ||
+                        CrodefNativeBridge.enabledMirrorCount() > 0
+                    ) {
+                        CrodefNativeBridge.syncMountState(this)
+                    }
                     result.success(CrodefNativeBridge.nativeGetStateJson())
                 } else {
                     result.error("INIT_FAILED", "Failed to initialize Crodef native core", null)
@@ -158,9 +167,40 @@ class MainActivity : FlutterActivity() {
                 CrodefNativeBridge.ensureInitialized(this)
                 val count = call.argument<Number>("mountedCount")?.toInt()?.coerceAtLeast(0)
                     ?: CrodefNativeBridge.activeMountCount()
+                val mirrorCount = CrodefNativeBridge.enabledMirrorCount()
                 CrodefNativeBridge.notifyRootsChanged(this)
                 CrodefMountTileService.requestListeningState(this)
-                CrodefHostService.syncMounts(this, count)
+                CrodefHostService.syncMounts(this, count, mirrorCount)
+                result.success(true)
+            }
+
+            "getDefaultMirrorRoot" -> {
+                @Suppress("DEPRECATION")
+                val root = File(Environment.getExternalStorageDirectory(), "Crodef").absolutePath
+                result.success(root)
+            }
+
+            "openLocalMirrorFolder" -> {
+                val path = call.argument<String>("path")?.trim().orEmpty()
+                if (path.isEmpty()) {
+                    result.success(false)
+                } else {
+                    result.success(openLocalMirrorFolder(path))
+                }
+            }
+
+            "scanLocalMirror" -> {
+                val paths = call.argument<List<*>>("paths")
+                    ?.mapNotNull { it?.toString()?.trim()?.takeIf { p -> p.isNotEmpty() } }
+                    .orEmpty()
+                if (paths.isNotEmpty()) {
+                    MediaScannerConnection.scanFile(
+                        applicationContext,
+                        paths.toTypedArray(),
+                        null,
+                        null
+                    )
+                }
                 result.success(true)
             }
 
@@ -278,6 +318,122 @@ class MainActivity : FlutterActivity() {
             }
         }
         return false
+    }
+
+    private fun openLocalMirrorFolder(rawPath: String): Boolean {
+        val target = File(rawPath)
+        val canonPath = runCatching { target.canonicalPath }.getOrElse { target.absolutePath }
+        if (!target.exists() && PosixStorageBridge.hasAllFilesAccess(this)) {
+            runCatching { target.mkdirs() }
+        }
+
+        val docId = resolveExternalDocumentId(canonPath)
+        val documentUri = docId?.let {
+            DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", it)
+        }
+        val treeUri = docId?.let {
+            DocumentsContract.buildTreeDocumentUri("com.android.externalstorage.documents", it)
+        }
+
+        val candidates = ArrayList<Intent>()
+
+        if (documentUri != null) {
+            // 1. Android DocumentsUI / OEM Files directory view
+            candidates.add(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(documentUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            // 2. DocumentsUI tree URI view
+            if (treeUri != null) {
+                candidates.add(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setDataAndType(treeUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+            // 3. Generic resource/folder explorer fallback (ZArchiver / Solid Explorer / MiXplorer)
+            candidates.add(
+                Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(documentUri, "resource/folder")
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            candidates.add(
+                Intent(Intent.ACTION_VIEW, documentUri).apply {
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            )
+            // 4. Targeted external explorer packages
+            for (pkg in listOf(
+                "ru.zdevs.zarchiver",
+                "ru.zdevs.zarchiver.pro",
+                "me.zhanghai.android.files",
+                "com.sec.android.app.myfiles",
+                "com.google.android.apps.nbu.files"
+            )) {
+                candidates.add(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setPackage(pkg)
+                        setDataAndType(documentUri, "resource/folder")
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+                candidates.add(
+                    Intent(Intent.ACTION_VIEW).apply {
+                        setPackage(pkg)
+                        setDataAndType(documentUri, DocumentsContract.Document.MIME_TYPE_DIR)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    }
+                )
+            }
+        }
+
+        // 5. Fallback to DocumentsUI tree picker anchored at the folder URI
+        candidates.add(
+            Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && documentUri != null) {
+                    putExtra(DocumentsContract.EXTRA_INITIAL_URI, documentUri)
+                }
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+
+        for (intent in candidates) {
+            val started = runCatching {
+                startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (started) {
+                return true
+            }
+        }
+        return false
+    }
+
+    @Suppress("DEPRECATION")
+    private fun resolveExternalDocumentId(canonPath: String): String? {
+        val extRoot = runCatching { Environment.getExternalStorageDirectory().canonicalPath }
+            .getOrElse { Environment.getExternalStorageDirectory().absolutePath }
+        if (canonPath == extRoot) {
+            return "primary:"
+        }
+        if (canonPath.startsWith("$extRoot/")) {
+            val rel = canonPath.removePrefix("$extRoot/").trimStart('/')
+            return "primary:$rel"
+        }
+        if (canonPath.startsWith("/storage/")) {
+            val rest = canonPath.removePrefix("/storage/")
+            val slash = rest.indexOf('/')
+            val vol = if (slash >= 0) rest.substring(0, slash) else rest
+            val rel = if (slash >= 0) rest.substring(slash + 1).trimStart('/') else ""
+            if (vol.isNotEmpty() && vol != "emulated" && vol != "self") {
+                return "$vol:$rel"
+            }
+        }
+        return null
     }
 
     private fun handleShortcutIntent(intent: Intent?) {

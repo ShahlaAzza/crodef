@@ -1,0 +1,21 @@
+[package]
+name = "crodef-sync"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Cross-device folder synchronization engine for Crodef."
+
+[dependencies]
+crodef-types.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+crodef-crypto.workspace = true
+crodef-vfs.workspace = true
+crodef-protocol.workspace = true
+crodef-client.workspace = true
+tempfile.workspace = true

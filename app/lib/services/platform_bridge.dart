@@ -190,6 +190,15 @@ abstract class PlatformBridge {
   }) async =>
       false;
 
+  /// Android only: returns the default public local mirror root directory.
+  Future<String?> getDefaultMirrorRoot() async => null;
+
+  /// Android only: opens a locally mirrored folder in ZArchiver / OEM file managers.
+  Future<bool> openLocalMirrorFolder(String path) async => false;
+
+  /// Android only: runs MediaScannerConnection on newly synced mirror paths.
+  Future<bool> scanLocalMirror(List<String> paths) async => false;
+
   /// Windows: launches the elevated Private-profile firewall helper.
   Future<bool> launchFirewallHelper(String command) async => false;
 
@@ -374,6 +383,18 @@ class AndroidPlatformBridge extends PlatformBridge {
         {'deviceId': deviceId, 'deviceName': deviceName},
       )) ??
       false;
+
+  @override
+  Future<String?> getDefaultMirrorRoot() =>
+      _invoke<String>('getDefaultMirrorRoot');
+
+  @override
+  Future<bool> openLocalMirrorFolder(String path) async =>
+      (await _invoke<bool>('openLocalMirrorFolder', {'path': path})) ?? false;
+
+  @override
+  Future<bool> scanLocalMirror(List<String> paths) async =>
+      (await _invoke<bool>('scanLocalMirror', {'paths': paths})) ?? false;
 }
 
 /// Linux bridge: `xdg-open ~/Crodef/<Device>`, GTK folder picker, and `systemd --user` control.

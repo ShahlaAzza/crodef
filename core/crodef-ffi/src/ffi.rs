@@ -318,6 +318,71 @@ pub extern "C" fn crodef_desktop_env_status() -> *mut c_char {
     })
 }
 
+/// Rotates the persistent localhost WebDAV Hub password and updates any active hub immediately.
+#[no_mangle]
+pub extern "C" fn crodef_rotate_webdav_password() -> *mut c_char {
+    catch_ffi_json(|| {
+        let node = CrodefNode::global()?;
+        let info = node.rotate_webdav_password()?;
+        Ok(ok_json(info))
+    })
+}
+
+/// Configures or updates a local folder mirror (`MirrorConfig`) and returns its `MirrorStatus`.
+///
+/// # Safety
+/// `config_json` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn crodef_configure_mirror(config_json: *const c_char) -> *mut c_char {
+    catch_ffi_json(|| {
+        let raw = unsafe { c_str_required(config_json, "config_json")? };
+        let node = CrodefNode::global()?;
+        let status = node.configure_mirror(&raw)?;
+        Ok(ok_json(status))
+    })
+}
+
+/// Removes a configured mirror for `device_id`, optionally deleting its local mirrored folder.
+///
+/// # Safety
+/// `device_id` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn crodef_remove_mirror(
+    device_id: *const c_char,
+    delete_local_files: bool,
+) -> *mut c_char {
+    catch_ffi_json(|| {
+        let id = unsafe { c_str_required(device_id, "device_id")? };
+        let node = CrodefNode::global()?;
+        let removed = node.remove_mirror(&id, delete_local_files)?;
+        Ok(ok_json(serde_json::json!({ "removed": removed })))
+    })
+}
+
+/// Runs an immediate sync pass for the configured mirror of `device_id` and returns `MirrorStatus`.
+///
+/// # Safety
+/// `device_id` must be a valid NUL-terminated UTF-8 C string.
+#[no_mangle]
+pub unsafe extern "C" fn crodef_sync_mirror_now(device_id: *const c_char) -> *mut c_char {
+    catch_ffi_json(|| {
+        let id = unsafe { c_str_required(device_id, "device_id")? };
+        let node = CrodefNode::global()?;
+        let status = node.sync_mirror_now(&id)?;
+        Ok(ok_json(status))
+    })
+}
+
+/// Lists all configured local folder mirrors and their latest `MirrorStatus` metrics.
+#[no_mangle]
+pub extern "C" fn crodef_list_mirrors() -> *mut c_char {
+    catch_ffi_json(|| {
+        let node = CrodefNode::global()?;
+        let mirrors = node.list_mirrors()?;
+        Ok(ok_json(mirrors))
+    })
+}
+
 /// Queries remote file or directory metadata on peer `device_id`.
 ///
 /// # Safety

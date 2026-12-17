@@ -26,8 +26,8 @@ String? _locateNativeLib() {
 void main() {
   final libPath = _locateNativeLib();
 
-  test('CrodefNativeBindings declares all 31 C ABI functions', () {
-    expect(CrodefNativeBindings.symbolCount, 31);
+  test('CrodefNativeBindings declares all 36 C ABI functions', () {
+    expect(CrodefNativeBindings.symbolCount, 36);
   });
 
   group(
@@ -140,7 +140,37 @@ void main() {
           isNotEmpty,
         );
 
-        // 8. crodef_shutdown
+        // 8. crodef_list_mirrors & crodef_rotate_webdav_password
+        final mirrorsInit = callAndFree(bindings.listMirrors());
+        expect(mirrorsInit['data'], isA<List<Object?>>());
+        expect(mirrorsInit['data'], isEmpty);
+
+        final hub1 = callAndFree(bindings.rotateWebdavPassword())['data']
+            as Map<String, dynamic>;
+        expect(hub1['port'], 22448);
+        expect(hub1['url'], startsWith('http://127.0.0.1:'));
+        final pass1 = hub1['password'] as String?;
+        expect(pass1, isNotNull);
+        expect(pass1, isNotEmpty);
+
+        final hub2 = callAndFree(bindings.rotateWebdavPassword())['data']
+            as Map<String, dynamic>;
+        expect(hub2['password'], isNot(equals(pass1)));
+
+        // 9. crodef_configure_mirror rejects unsafe storage root path
+        final unsafeMirrorPtr = jsonEncode({
+          'device_id': 'peer-test-1',
+          'local_dir': '/storage/emulated/0',
+          'mode': 'pull_only',
+          'max_file_size_mb': 100,
+          'enabled': true,
+        }).toNativeUtf8();
+        final unsafeRaw = bindings.takeString(bindings.configureMirror(unsafeMirrorPtr));
+        malloc.free(unsafeMirrorPtr);
+        final unsafeDecoded = jsonDecode(unsafeRaw) as Map<String, dynamic>;
+        expect(unsafeDecoded['ok'], isFalse);
+
+        // 10. crodef_shutdown
         final shutdownJson = callAndFree(bindings.shutdown());
         expect(
           (shutdownJson['data'] as Map<String, dynamic>)['shutdown'],
@@ -180,6 +210,41 @@ void main() {
         final sasRes = await backend.startSasPairing(const SasTarget.listen());
         expect(sasRes.isOk, isTrue);
         expect(sasRes.valueOrThrow.mode, 'listen');
+
+        final listMirrorsRes = await backend.listMirrors();
+        expect(listMirrorsRes.isOk, isTrue);
+        expect(listMirrorsRes.valueOrThrow, isEmpty);
+
+        final rotRes = await backend.rotateWebdavPassword();
+        expect(rotRes.isOk, isTrue);
+        expect(rotRes.valueOrThrow.port, 22448);
+        expect(rotRes.valueOrThrow.password, isNotEmpty);
+
+        final cfgRes = await backend.configureMirror(
+          MirrorConfigInput(
+            deviceId: 'ffi-peer-1',
+            localDir: '${tempDir.path}/mirror_peer_1',
+            mode: MirrorMode.pullOnly,
+            maxFileSizeMb: 100,
+            enabled: true,
+          ),
+        );
+        if (cfgRes.isOk) {
+          expect(cfgRes.valueOrThrow.deviceId, 'ffi-peer-1');
+          final listed = await backend.listMirrors();
+          expect(listed.valueOrThrow.length, 1);
+
+          // Unpaired/offline peer sync returns structured CrodefError envelope rather than crashing.
+          final syncRes = await backend.syncMirrorNow('ffi-peer-1');
+          expect(syncRes.isOk || syncRes.errorOrNull != null, isTrue);
+
+          final rmRes = await backend.removeMirror(
+            'ffi-peer-1',
+            deleteLocalFiles: true,
+          );
+          expect(rmRes.isOk, isTrue);
+          expect(rmRes.valueOrThrow, isTrue);
+        }
 
         final stopRes = await backend.stopHost();
         expect(stopRes.valueOrThrow, isTrue);

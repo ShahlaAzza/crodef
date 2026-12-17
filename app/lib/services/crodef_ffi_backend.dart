@@ -125,6 +125,21 @@ class CrodefNativeBindings {
         desktopEnvStatus = lib.lookupFunction<CrodefNoArgNative, CrodefNoArgDart>(
           'crodef_desktop_env_status',
         ),
+        configureMirror = lib.lookupFunction<CrodefStr1Native, CrodefStr1Dart>(
+          'crodef_configure_mirror',
+        ),
+        removeMirror = lib.lookupFunction<CrodefStrBoolNative, CrodefStrBoolDart>(
+          'crodef_remove_mirror',
+        ),
+        syncMirrorNow = lib.lookupFunction<CrodefStr1Native, CrodefStr1Dart>(
+          'crodef_sync_mirror_now',
+        ),
+        listMirrors = lib.lookupFunction<CrodefNoArgNative, CrodefNoArgDart>(
+          'crodef_list_mirrors',
+        ),
+        rotateWebdavPassword = lib.lookupFunction<CrodefNoArgNative, CrodefNoArgDart>(
+          'crodef_rotate_webdav_password',
+        ),
         clientStat =
             lib.lookupFunction<CrodefStr2Native, CrodefStr2Dart>('crodef_client_stat'),
         clientReaddir =
@@ -146,7 +161,7 @@ class CrodefNativeBindings {
         );
 
   /// Number of C ABI symbols bound by this class (lifecycle .. memory management).
-  static const int symbolCount = 31;
+  static const int symbolCount = 36;
 
   // Lifecycle & state
   final CrodefStr1Dart init;
@@ -175,6 +190,12 @@ class CrodefNativeBindings {
   final CrodefStr2Dart mountDevice;
   final CrodefStr1Dart unmountDevice;
   final CrodefNoArgDart desktopEnvStatus;
+  // Local folder mirrors & WebDAV Hub
+  final CrodefStr1Dart configureMirror;
+  final CrodefStrBoolDart removeMirror;
+  final CrodefStr1Dart syncMirrorNow;
+  final CrodefNoArgDart listMirrors;
+  final CrodefNoArgDart rotateWebdavPassword;
   // Client FS
   final CrodefStr2Dart clientStat;
   final CrodefStr2Dart clientReaddir;
@@ -517,6 +538,50 @@ class CrodefFfiBackend extends CrodefBackend {
   Future<CrodefResult<DesktopEnvStatus>> desktopEnvStatus() => _call(
         (b) => b.takeString(b.desktopEnvStatus()),
         (d) => DesktopEnvStatus.fromJson(asJsonMap(d)),
+      );
+
+  // ---- Local folder mirrors & WebDAV Hub ------------------------------------
+
+  @override
+  Future<CrodefResult<MirrorStatus>> configureMirror(MirrorConfigInput config) {
+    final raw = jsonEncode(config.toJson());
+    return _call(
+      (b) => b.callWithStrings([raw], (p) => b.configureMirror(p[0])),
+      (d) => MirrorStatus.fromJson(asJsonMap(d)),
+    );
+  }
+
+  @override
+  Future<CrodefResult<bool>> removeMirror(
+    String deviceId, {
+    bool deleteLocalFiles = false,
+  }) =>
+      _call(
+        (b) => b.callWithStrings(
+          [deviceId],
+          (p) => b.removeMirror(p[0], deleteLocalFiles),
+        ),
+        _flag('removed'),
+      );
+
+  @override
+  Future<CrodefResult<MirrorStatus>> syncMirrorNow(String deviceId) => _call(
+        (b) => b.callWithStrings([deviceId], (p) => b.syncMirrorNow(p[0])),
+        (d) => MirrorStatus.fromJson(asJsonMap(d)),
+      );
+
+  @override
+  Future<CrodefResult<List<MirrorStatus>>> listMirrors() => _call(
+        (b) => b.takeString(b.listMirrors()),
+        (d) => asJsonList(d)
+            .map((e) => MirrorStatus.fromJson(asJsonMap(e)))
+            .toList(growable: false),
+      );
+
+  @override
+  Future<CrodefResult<WebDavHubInfo>> rotateWebdavPassword() => _call(
+        (b) => b.takeString(b.rotateWebdavPassword()),
+        (d) => WebDavHubInfo.fromJson(asJsonMap(d)),
       );
 
   // ---- Client FS ------------------------------------------------------------

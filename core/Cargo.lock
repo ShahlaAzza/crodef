@@ -511,6 +511,7 @@ dependencies = [
  "crodef-crypto",
  "crodef-linux-fuse",
  "crodef-protocol",
+ "crodef-sync",
  "crodef-types",
  "crodef-vfs",
  "crodef-webdav",
@@ -568,6 +569,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "crodef-sync"
+version = "0.1.3"
+dependencies = [
+ "crodef-client",
+ "crodef-crypto",
+ "crodef-protocol",
+ "crodef-types",
+ "crodef-vfs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "crodef-types"
 version = "0.1.3"
 dependencies = [
@@ -597,6 +614,7 @@ dependencies = [
 name = "crodef-webdav"
 version = "0.1.3"
 dependencies = [
+ "async-trait",
  "base64",
  "bytes",
  "crodef-client",

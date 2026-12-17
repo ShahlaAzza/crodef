@@ -30,7 +30,7 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
 | --- | --- | --- | --- |
 | **Linux (x64)** | Debian/Ubuntu `.deb` (`crodef` GUI + `crodef-cli` + `systemd` boot service) | `crodef-vX.Y.Z-linux-x64.deb` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
 | **Windows (x64)** | Windows `.exe` installer (`crodef.exe` + `crodef-cli.exe` on `PATH` + WinFsp 2.1+ + Private firewall + tray startup) | `crodef-vX.Y.Z-windows-x64-setup.exe` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
-| **Android** | Universal `.apk` (`arm64-v8a` & `x86_64`, System Files + Localhost WebDAV mounts) | `crodef-v0.1.4-android.apk` | [Android v0.1.4](https://github.com/ShahlaAzza/crodef/releases/tag/android-v0.1.4) |
+| **Android** | Universal `.apk` (`arm64-v8a` & `x86_64`, System Files + WebDAV Hub + Local Mirror) | `crodef-v0.1.5-android.apk` | [Android v0.1.5](https://github.com/ShahlaAzza/crodef/releases/tag/android-v0.1.5) |
 
 > [!NOTE]
 > Portable archives (`crodef-vX.Y.Z-linux-x64.tar.gz`, `crodef-vX.Y.Z-windows-x64.zip`) and `SHA256SUMS.txt` checksums are attached under **Assets** on the [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) page.
@@ -47,7 +47,7 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
 - **Windows (`.exe`):**
   Run `crodef-vX.Y.Z-windows-x64-setup.exe`. Installs `crodef.exe`, `crodef-cli.exe` (on system `PATH`), the official WinFsp 2.1+ runtime (if missing), a Private-profile Windows Firewall rule for TCP `22440`, and tray background startup on Windows sign-in (`crodef.exe --background`, toggleable under **Settings → Host Sharing & Service → Start with Windows**).
 - **Android (`.apk`):**
-  Install [`crodef-v0.1.4-android.apk`](https://github.com/ShahlaAzza/crodef/releases/tag/android-v0.1.4) (allow *Install unknown apps* if prompted). Signed with Crodef's persistent release key from `v0.1.3+` so `v0.1.4` updates in-place over `v0.1.3` without losing paired devices (if upgrading from `v0.1.0`–`v0.1.2`, uninstall the older build once before installing). Mount trusted peers from the **Devices** tab or **Crodef Mount** Quick Tile to access them in Android System Files or via the **Localhost WebDAV** bridge (`127.0.0.1`) in Material Files, Solid Explorer, MiXplorer, VLC, and Kodi.
+  Install [`crodef-v0.1.5-android.apk`](https://github.com/ShahlaAzza/crodef/releases/tag/android-v0.1.5) (allow *Install unknown apps* if prompted). Signed with Crodef's persistent release key from `v0.1.3+` so `v0.1.5` updates in-place over `v0.1.3` and `v0.1.4` without losing paired devices (if upgrading from `v0.1.0`–`v0.1.2`, uninstall the older build once before installing). Access trusted peers in Android System Files (`FLAG_LOCAL_ONLY`), via the persistent **Localhost WebDAV Hub** (`http://127.0.0.1:22448/`) in Material Files, Solid Explorer, MiXplorer, VLC, and Kodi, or via **Local Folder Mirror** (`/storage/emulated/0/Crodef/<DeviceName>`) in ZArchiver and OEM file managers.
 
 ---
 
@@ -69,7 +69,7 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
 
 - **Linux (Client & Host):** Pure-Rust FUSE3 mount at `~/Crodef/<DeviceName>` (no `libfuse3-dev` build dependency; uses `/dev/fuse` and `fusermount3`).
 - **Windows (Client & Host):** WinFsp Network Filesystem mapped at `\\crodef\<DeviceName>` (with optional drive letter mapping).
-- **Android (Client):** Android Mounted Storage integrating paired peers into Android System Files (`CrodefDocumentsProvider`, `dev.crodef.app.documents`) with optional mounted-only filtering, Quick Tile / pinned shortcuts, and an in-process **Localhost WebDAV** bridge (`127.0.0.1`) for Material Files, Solid Explorer, MiXplorer, VLC, and Kodi.
+- **Android (Client):** Android Mounted Storage integrating paired peers into Android System Files (`CrodefDocumentsProvider`, `dev.crodef.app.documents`, `FLAG_LOCAL_ONLY`), a persistent **Localhost WebDAV Hub** (`http://127.0.0.1:22448/` with per-device subfolders and password rotation) for Material Files, Solid Explorer, MiXplorer, VLC, and Kodi, and **Local Folder Mirror** (`crodef-sync` Pull Only / Two-Way Sync into `/storage/emulated/0/Crodef/<DeviceName>`) for ZArchiver and OEM file managers.
 - **Android (Host):** Dual backend running inside an Android `ForegroundService` (`CrodefHostService`, with Quick Settings Tile support):
   - **Default:** Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` / SAF).
   - **Optional:** All Files Access (`MANAGE_EXTERNAL_STORAGE`) high-performance POSIX mode.
@@ -88,6 +88,8 @@ crodef/
 │   ├── crodef-client/         # Remote SFTP client, connection/reconnect manager, read-ahead/cache
 │   ├── crodef-linux-fuse/     # Linux pure-Rust FUSE3 mount adapter (~/Crodef/<DeviceName>)
 │   ├── crodef-win-winfsp/     # Windows WinFsp network filesystem adapter
+│   ├── crodef-webdav/         # Localhost WebDAV server & persistent multi-peer WebDAV Hub
+│   ├── crodef-sync/           # Pure-Rust Pull-Only / Two-Way local folder mirror engine
 │   ├── crodef-cli/            # Headless daemon & CLI tooling
 │   └── crodef-ffi/            # C ABI (dart:ffi) and Android JNI bindings (cdylib/rlib/staticlib)
 ├── app/                       # Flutter Material 3 UI (Devices, Shared Folders, Pairing, Settings)

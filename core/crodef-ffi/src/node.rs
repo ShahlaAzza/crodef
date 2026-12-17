@@ -15,6 +15,7 @@ use crodef_protocol::{
     MdnsDiscoveryService, PairingClient, PairingIdentity, PairingServer, PairingWindowConfig,
     PairingWindowHandle, SasApprovalHandler, SasPrompt, SasRole,
 };
+use crodef_sync::{MirrorConfig, MirrorRegistry, MirrorStatus, DEFAULT_MIRRORS_FILENAME};
 use crodef_types::{
     AccessLevel, ActiveSessionInfo, CrodefError, DeviceId, DiscoveredPeer, HostStorageBackend,
     OsType, RemoteFsClient, Result, ShareBackend, ShareId, SharedFolder, TrustStoreBackend,
@@ -27,9 +28,13 @@ use crodef_vfs::{
 use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, Mutex as AsyncMutex, Notify};
 
+#[cfg(not(target_os = "android"))]
+use crate::mounts::mount_peer;
+#[cfg(target_os = "android")]
+use crate::mounts::webdav_hub_mount_info;
 use crate::mounts::{
-    mount_peer, query_desktop_env_status, ActiveMount, DesktopEnvStatus, MountInfo,
-    MountOptionsInput,
+    query_desktop_env_status, ActiveMount, DesktopEnvStatus, MountInfo, MountOptionsInput,
+    WebDavHubInfo,
 };
 use crate::saf::{SafBackendAdapter, SafBridgeDispatcher};
 
@@ -88,6 +93,12 @@ pub struct NodeSettings {
     pub android_host_backend: String,
     #[serde(default)]
     pub peer_sftp_ports: BTreeMap<String, u16>,
+    #[serde(default = "default_webdav_hub_port")]
+    pub webdav_hub_port: u16,
+    #[serde(default = "default_true")]
+    pub webdav_auth_required: bool,
+    #[serde(default)]
+    pub webdav_password: Option<String>,
 }
 
 fn default_enable_mdns() -> bool {
@@ -96,6 +107,10 @@ fn default_enable_mdns() -> bool {
 
 fn default_android_backend() -> String {
     "saf".to_string()
+}
+
+fn default_webdav_hub_port() -> u16 {
+    crodef_webdav::DEFAULT_WEBDAV_HUB_PORT
 }
 
 impl Default for NodeSettings {
@@ -110,6 +125,9 @@ impl Default for NodeSettings {
             enable_mdns: default_enable_mdns(),
             android_host_backend: default_android_backend(),
             peer_sftp_ports: BTreeMap::new(),
+            webdav_hub_port: default_webdav_hub_port(),
+            webdav_auth_required: true,
+            webdav_password: None,
         }
     }
 }
@@ -180,6 +198,9 @@ pub struct NodeStateSnapshot {
     pub client_connections: Vec<ClientConnInfo>,
     pub mounts: Vec<MountInfo>,
     pub android_host_backend: String,
+    pub mirrors: Vec<MirrorStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub webdav_hub: Option<WebDavHubInfo>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -311,6 +332,11 @@ pub struct CrodefNode {
     last_pairing_outcome: Arc<StdMutex<Option<PairingOutcomeInfo>>>,
     clients: AsyncMutex<HashMap<DeviceId, Arc<CrodefSftpClient>>>,
     mounts: AsyncMutex<HashMap<DeviceId, ActiveMount>>,
+    #[cfg(target_os = "android")]
+    webdav_hub: AsyncMutex<Option<crodef_webdav::WebDavHub>>,
+    mirror_registry: Arc<MirrorRegistry>,
+    mirror_manifest_dir: PathBuf,
+    mirror_cancels: StdMutex<HashMap<DeviceId, oneshot::Sender<()>>>,
 }
 
 impl CrodefNode {
@@ -410,6 +436,17 @@ impl CrodefNode {
         if let Some(backend) = cfg.android_host_backend {
             settings.android_host_backend = backend;
         }
+        if settings.webdav_hub_port == 0 {
+            settings.webdav_hub_port = default_webdav_hub_port();
+        }
+        if settings
+            .webdav_password
+            .as_deref()
+            .map(str::is_empty)
+            .unwrap_or(true)
+        {
+            settings.webdav_password = Some(crodef_webdav::generate_webdav_password());
+        }
         save_settings_atomic(&settings_path, &settings)?;
 
         let identity = load_or_generate_identity(&data_dir)?;
@@ -417,6 +454,10 @@ impl CrodefNode {
             Arc::new(FileTrustStore::open(data_dir.join(DEFAULT_TRUST_STORE_FILENAME))?);
         let share_registry =
             Arc::new(ShareRegistry::open(data_dir.join(DEFAULT_SHARES_FILENAME))?);
+        let mirror_registry =
+            Arc::new(MirrorRegistry::open(data_dir.join(DEFAULT_MIRRORS_FILENAME))?);
+        let mirror_manifest_dir = data_dir.join("mirror_manifests");
+        std::fs::create_dir_all(&mirror_manifest_dir)?;
         let vfs = Arc::new(VirtualFs::with_trust_store(
             share_registry.clone(),
             trust_store.clone(),
@@ -466,6 +507,11 @@ impl CrodefNode {
             last_pairing_outcome: Arc::new(StdMutex::new(None)),
             clients: AsyncMutex::new(HashMap::new()),
             mounts: AsyncMutex::new(HashMap::new()),
+            #[cfg(target_os = "android")]
+            webdav_hub: AsyncMutex::new(None),
+            mirror_registry,
+            mirror_manifest_dir,
+            mirror_cancels: StdMutex::new(HashMap::new()),
         };
 
         if cfg.auto_start_host.unwrap_or(false) {
@@ -476,6 +522,11 @@ impl CrodefNode {
     }
 
     fn shutdown_internal(&self) -> Result<()> {
+        if let Ok(mut cancels) = self.mirror_cancels.lock() {
+            for (_, tx) in cancels.drain() {
+                let _ = tx.send(());
+            }
+        }
         self.runtime.block_on(async {
             // 1. Unmount any active desktop mounts cleanly.
             let mounts: Vec<(DeviceId, ActiveMount)> = {
@@ -485,6 +536,12 @@ impl CrodefNode {
             for (dev_id, mount) in mounts {
                 if let Err(err) = mount.unmount().await {
                     tracing::warn!(device_id = %dev_id, error = %err, "unmount failed during shutdown");
+                }
+            }
+            #[cfg(target_os = "android")]
+            if let Some(hub) = self.webdav_hub.lock().await.take() {
+                if let Err(err) = hub.shutdown().await {
+                    tracing::warn!(error = %err, "WebDAV hub shutdown failed");
                 }
             }
 
@@ -574,6 +631,7 @@ impl CrodefNode {
             active_pairing,
             client_connections,
             mounts,
+            webdav_hub,
         ) = self.runtime.block_on(async {
             let (host_running, host_addr, host_port, connected_devices, active_sessions) = {
                 let guard = self.host_server.lock().await;
@@ -609,12 +667,38 @@ impl CrodefNode {
                 list
             };
 
-            let mounts = {
+            #[cfg(target_os = "android")]
+            let (mounts, webdav_hub) = {
+                let hub_guard = self.webdav_hub.lock().await;
+                let hub_info = Self::build_webdav_hub_info(hub_guard.as_ref(), &settings);
                 let guard = self.mounts.lock().await;
-                guard
+                let mounts = guard
+                    .iter()
+                    .map(|(dev_id, m)| match m {
+                        ActiveMount::AndroidWebDavHub {
+                            device_name,
+                            peer_url,
+                        } => webdav_hub_mount_info(
+                            dev_id.as_str(),
+                            device_name,
+                            peer_url,
+                            hub_info.username.clone(),
+                            hub_info.password.clone(),
+                            hub_info.active,
+                        ),
+                    })
+                    .collect::<Vec<_>>();
+                (mounts, Some(hub_info))
+            };
+
+            #[cfg(not(target_os = "android"))]
+            let (mounts, webdav_hub) = {
+                let guard = self.mounts.lock().await;
+                let mounts = guard
                     .iter()
                     .map(|(dev_id, m)| m.info(dev_id.as_str()))
-                    .collect::<Vec<_>>()
+                    .collect::<Vec<_>>();
+                (mounts, None)
             };
 
             Ok::<_, CrodefError>((
@@ -628,6 +712,7 @@ impl CrodefNode {
                 active_pairing,
                 client_connections,
                 mounts,
+                webdav_hub,
             ))
         })?;
 
@@ -650,6 +735,8 @@ impl CrodefNode {
             .map(|p| p.port)
             .filter(|&p| p > 0)
             .unwrap_or(settings.pair_port);
+
+        let mirrors = self.mirror_registry.list_statuses();
 
         Ok(NodeStateSnapshot {
             initialized: true,
@@ -674,6 +761,8 @@ impl CrodefNode {
             client_connections,
             mounts,
             android_host_backend: settings.android_host_backend,
+            mirrors,
+            webdav_hub,
         })
     }
 
@@ -1406,10 +1495,8 @@ impl CrodefNode {
     }
 
     pub fn revoke_device(&self, device_id: &str) -> Result<bool> {
-        let id = DeviceId::new(device_id.trim());
-        if id.is_empty() {
-            return Err(CrodefError::InvalidInput("device_id must not be empty".into()));
-        }
+        let id = validate_device_id(device_id)?;
+        self.cancel_mirror_sync(&id);
 
         self.runtime.block_on(async {
             let changed = self.trust_store.revoke_device(&id).await?;
@@ -1427,6 +1514,12 @@ impl CrodefNode {
             if let Some(mount) = self.mounts.lock().await.remove(&id) {
                 let _ = mount.unmount().await;
             }
+            #[cfg(target_os = "android")]
+            self.detach_android_hub_peer(&id).await;
+
+            // Remove any mirror configuration & manifest for the revoked device while
+            // preserving local mirrored files on disk.
+            let _ = self.remove_mirror_metadata_only(id.as_str());
 
             Ok(changed)
         })
@@ -1449,24 +1542,62 @@ impl CrodefNode {
         device_id: &str,
         mount_opts_json: Option<&str>,
     ) -> Result<MountInfo> {
-        let id = DeviceId::new(device_id.trim());
-        if id.is_empty() {
-            return Err(CrodefError::InvalidInput("device_id must not be empty".into()));
-        }
+        let id = validate_device_id(device_id)?;
         let opts: MountOptionsInput = match mount_opts_json {
             Some(raw) if !raw.trim().is_empty() => serde_json::from_str(raw)?,
             _ => MountOptionsInput::default(),
         };
 
         self.runtime.block_on(async {
-            if let Some(existing) = self.mounts.lock().await.get(&id) {
-                let info = existing.info(id.as_str());
-                if info.mounted {
-                    return Ok(info);
+            #[cfg(target_os = "android")]
+            {
+                let existing_info = {
+                    let mounts_guard = self.mounts.lock().await;
+                    mounts_guard.get(&id).map(|m| match m {
+                        ActiveMount::AndroidWebDavHub {
+                            device_name,
+                            peer_url,
+                        } => (device_name.clone(), peer_url.clone()),
+                    })
+                };
+                if let Some((device_name, peer_url)) = existing_info {
+                    let hub_guard = self.webdav_hub.lock().await;
+                    if let Some(ref hub) = *hub_guard {
+                        if hub.is_active() {
+                            if let Some(req) = opts.webdav_auth_required {
+                                if req != hub.auth_required() {
+                                    let pw = self.persist_webdav_auth_pref(req)?;
+                                    hub.set_credentials(req, pw);
+                                }
+                            }
+                            return Ok(webdav_hub_mount_info(
+                                id.as_str(),
+                                &device_name,
+                                &peer_url,
+                                hub.username().map(ToOwned::to_owned),
+                                hub.password(),
+                                true,
+                            ));
+                        }
+                    }
+                }
+                if let Some(stale) = self.mounts.lock().await.remove(&id) {
+                    let _ = stale.unmount().await;
+                    self.detach_android_hub_peer(&id).await;
                 }
             }
-            if let Some(stale) = self.mounts.lock().await.remove(&id) {
-                let _ = stale.unmount().await;
+
+            #[cfg(not(target_os = "android"))]
+            {
+                if let Some(existing) = self.mounts.lock().await.get(&id) {
+                    let info = existing.info(id.as_str());
+                    if info.mounted {
+                        return Ok(info);
+                    }
+                }
+                if let Some(stale) = self.mounts.lock().await.remove(&id) {
+                    let _ = stale.unmount().await;
+                }
             }
 
             let dev = self
@@ -1483,23 +1614,34 @@ impl CrodefNode {
 
             let client = self.get_or_connect_client_async(&id).await?;
             let remote_client: Arc<dyn RemoteFsClient> = client;
-            let active = mount_peer(remote_client, &dev.name, opts).await?;
-            let info = active.info(id.as_str());
-            self.mounts.lock().await.insert(id, active);
-            Ok(info)
+
+            #[cfg(target_os = "android")]
+            {
+                self.attach_android_hub_mount(id, &dev.name, remote_client, opts)
+                    .await
+            }
+
+            #[cfg(not(target_os = "android"))]
+            {
+                let active = mount_peer(remote_client, &dev.name, opts).await?;
+                let info = active.info(id.as_str());
+                self.mounts.lock().await.insert(id, active);
+                Ok(info)
+            }
         })
     }
 
     pub fn unmount_device(&self, device_id: &str) -> Result<bool> {
-        let id = DeviceId::new(device_id.trim());
-        if id.is_empty() {
-            return Err(CrodefError::InvalidInput("device_id must not be empty".into()));
-        }
+        let id = validate_device_id(device_id)?;
         self.runtime.block_on(async {
             let Some(mount) = self.mounts.lock().await.remove(&id) else {
+                #[cfg(target_os = "android")]
+                self.detach_android_hub_peer(&id).await;
                 return Ok(false);
             };
             mount.unmount().await?;
+            #[cfg(target_os = "android")]
+            self.detach_android_hub_peer(&id).await;
             Ok(true)
         })
     }
@@ -1524,6 +1666,15 @@ impl CrodefNode {
                     }
                 }
             }
+            #[cfg(target_os = "android")]
+            if let Some(hub) = self.webdav_hub.lock().await.take() {
+                if let Err(err) = hub.shutdown().await {
+                    tracing::warn!(error = %err, "WebDAV hub shutdown failed during unmount_all");
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
             if let Some(err) = first_err {
                 return Err(err);
             }
@@ -1533,6 +1684,379 @@ impl CrodefNode {
 
     pub fn desktop_env_status(&self) -> DesktopEnvStatus {
         query_desktop_env_status()
+    }
+
+    pub fn rotate_webdav_password(&self) -> Result<WebDavHubInfo> {
+        let new_pw = crodef_webdav::generate_webdav_password();
+        let settings_snapshot = {
+            let mut guard = self
+                .settings
+                .write()
+                .map_err(|_| CrodefError::Backend("settings lock poisoned".into()))?;
+            if guard.webdav_hub_port == 0 {
+                guard.webdav_hub_port = default_webdav_hub_port();
+            }
+            guard.webdav_password = Some(new_pw);
+            save_settings_atomic(&self.data_dir.join(SETTINGS_FILENAME), &guard)?;
+            guard.clone()
+        };
+
+        #[cfg(target_os = "android")]
+        {
+            return self.runtime.block_on(async {
+                let hub_guard = self.webdav_hub.lock().await;
+                if let Some(ref hub) = *hub_guard {
+                    if hub.is_active() {
+                        let _ = hub.set_credentials(
+                            settings_snapshot.webdav_auth_required,
+                            settings_snapshot.webdav_password.clone(),
+                        );
+                    }
+                }
+                Ok(Self::build_webdav_hub_info(
+                    hub_guard.as_ref(),
+                    &settings_snapshot,
+                ))
+            });
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(Self::inactive_webdav_hub_info(&settings_snapshot))
+        }
+    }
+
+    pub fn configure_mirror(&self, config_json: &str) -> Result<MirrorStatus> {
+        let mut cfg: MirrorConfig = serde_json::from_str(config_json)?;
+        let id = validate_device_id(&cfg.device_id)?;
+        cfg.device_id = id.as_str().to_string();
+
+        let device_name = self.runtime.block_on(async {
+            if let Some(dev) = self.trust_store.get_device(&id).await? {
+                if dev.revoked {
+                    return Err(CrodefError::UntrustedPeer(format!(
+                        "peer '{}' ({}) is revoked",
+                        dev.name, dev.id
+                    )));
+                }
+                Ok(dev.name)
+            } else {
+                Ok(id.as_str().to_string())
+            }
+        })?;
+
+        self.mirror_registry.upsert_config_with_name(cfg, device_name)
+    }
+
+    pub fn remove_mirror(&self, device_id: &str, delete_local_files: bool) -> Result<bool> {
+        let id = validate_device_id(device_id)?;
+        self.cancel_mirror_sync(&id);
+
+        let removed_cfg = self.mirror_registry.remove_config(id.as_str())?;
+        let manifest_path = crodef_sync::manifest_path_for(&self.mirror_manifest_dir, id.as_str());
+
+        if let Some(cfg) = removed_cfg {
+            if delete_local_files {
+                crodef_sync::clear_mirror_local_dir(&cfg.local_dir, &manifest_path)?;
+            } else if manifest_path.exists() {
+                let _ = std::fs::remove_file(&manifest_path);
+            }
+            Ok(true)
+        } else {
+            if manifest_path.exists() {
+                let _ = std::fs::remove_file(&manifest_path);
+            }
+            Ok(false)
+        }
+    }
+
+    pub fn sync_mirror_now(&self, device_id: &str) -> Result<MirrorStatus> {
+        let id = validate_device_id(device_id)?;
+        let cfg = self
+            .mirror_registry
+            .get_config(id.as_str())
+            .ok_or_else(|| CrodefError::NotFound(format!("mirror for '{id}' is not configured")))?;
+
+        self.runtime.block_on(async {
+            let dev = self
+                .trust_store
+                .get_device(&id)
+                .await?
+                .ok_or_else(|| CrodefError::UntrustedPeer(format!("unknown peer {id}")))?;
+            if dev.revoked {
+                return Err(CrodefError::UntrustedPeer(format!(
+                    "peer '{}' ({}) is revoked",
+                    dev.name, dev.id
+                )));
+            }
+            let _ = self.mirror_registry.set_device_name(id.as_str(), &dev.name);
+
+            if !self.mirror_registry.try_begin_sync(id.as_str())? {
+                return Err(CrodefError::AlreadyExists(format!(
+                    "mirror sync already in progress for '{id}'"
+                )));
+            }
+
+            struct SyncGuard<'a> {
+                registry: &'a MirrorRegistry,
+                cancels: &'a StdMutex<HashMap<DeviceId, oneshot::Sender<()>>>,
+                id: &'a DeviceId,
+                finished: bool,
+            }
+            impl Drop for SyncGuard<'_> {
+                fn drop(&mut self) {
+                    if let Ok(mut g) = self.cancels.lock() {
+                        g.remove(self.id);
+                    }
+                    if !self.finished {
+                        let _ = self.registry.set_syncing(self.id.as_str(), false);
+                    }
+                }
+            }
+
+            let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+            {
+                let mut guard = self
+                    .mirror_cancels
+                    .lock()
+                    .map_err(|_| CrodefError::Backend("mirror cancel lock poisoned".into()))?;
+                guard.insert(id.clone(), cancel_tx);
+            }
+
+            let mut sync_guard = SyncGuard {
+                registry: &self.mirror_registry,
+                cancels: &self.mirror_cancels,
+                id: &id,
+                finished: false,
+            };
+
+            let sync_fut = async {
+                let client = self.get_or_connect_client_async(&id).await?;
+                client.invalidate_caches().await;
+                let remote_client: Arc<dyn RemoteFsClient> = client;
+                crodef_sync::sync_mirror(remote_client, &cfg, &self.mirror_manifest_dir).await
+            };
+
+            let outcome = tokio::select! {
+                res = sync_fut => Some(res),
+                _ = cancel_rx => None,
+            };
+
+            match outcome {
+                Some(Ok(report)) => {
+                    let status = self
+                        .mirror_registry
+                        .update_after_sync(id.as_str(), &report)?;
+                    sync_guard.finished = true;
+                    Ok(status)
+                }
+                Some(Err(err)) => {
+                    let _ = self.mirror_registry.set_error(id.as_str(), err.to_string());
+                    sync_guard.finished = true;
+                    Err(err)
+                }
+                None => {
+                    let _ = self.mirror_registry.set_syncing(id.as_str(), false);
+                    sync_guard.finished = true;
+                    Err(CrodefError::Disconnected(format!(
+                        "mirror sync cancelled for '{id}'"
+                    )))
+                }
+            }
+        })
+    }
+
+    pub fn list_mirrors(&self) -> Result<Vec<MirrorStatus>> {
+        Ok(self.mirror_registry.list_statuses())
+    }
+
+    fn cancel_mirror_sync(&self, id: &DeviceId) {
+        if let Ok(mut guard) = self.mirror_cancels.lock() {
+            if let Some(tx) = guard.remove(id) {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    fn remove_mirror_metadata_only(&self, device_id: &str) -> Result<bool> {
+        let removed = self.mirror_registry.remove_config(device_id)?.is_some();
+        let manifest_path = crodef_sync::manifest_path_for(&self.mirror_manifest_dir, device_id);
+        if manifest_path.exists() {
+            let _ = std::fs::remove_file(&manifest_path);
+        }
+        Ok(removed)
+    }
+
+    fn inactive_webdav_hub_info(settings: &NodeSettings) -> WebDavHubInfo {
+        let port = if settings.webdav_hub_port == 0 {
+            default_webdav_hub_port()
+        } else {
+            settings.webdav_hub_port
+        };
+        WebDavHubInfo {
+            active: false,
+            url: format!("http://127.0.0.1:{port}/"),
+            port,
+            auth_required: settings.webdav_auth_required,
+            username: if settings.webdav_auth_required {
+                Some("crodef".to_string())
+            } else {
+                None
+            },
+            password: if settings.webdav_auth_required {
+                settings.webdav_password.clone()
+            } else {
+                None
+            },
+            mounted_devices: Vec::new(),
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn build_webdav_hub_info(
+        hub: Option<&crodef_webdav::WebDavHub>,
+        settings: &NodeSettings,
+    ) -> WebDavHubInfo {
+        if let Some(hub) = hub.filter(|h| h.is_active()) {
+            return WebDavHubInfo {
+                active: true,
+                url: hub.url().to_string(),
+                port: hub.port(),
+                auth_required: hub.auth_required(),
+                username: hub.username().map(ToOwned::to_owned),
+                password: hub.password(),
+                mounted_devices: hub.mounted_device_ids(),
+            };
+        }
+        Self::inactive_webdav_hub_info(settings)
+    }
+
+    #[cfg(target_os = "android")]
+    fn persist_webdav_auth_pref(&self, auth_required: bool) -> Result<Option<String>> {
+        let mut guard = self
+            .settings
+            .write()
+            .map_err(|_| CrodefError::Backend("settings lock poisoned".into()))?;
+        let mut changed = false;
+        if guard.webdav_auth_required != auth_required {
+            guard.webdav_auth_required = auth_required;
+            changed = true;
+        }
+        if guard
+            .webdav_password
+            .as_deref()
+            .map(str::is_empty)
+            .unwrap_or(true)
+        {
+            guard.webdav_password = Some(crodef_webdav::generate_webdav_password());
+            changed = true;
+        }
+        if changed {
+            save_settings_atomic(&self.data_dir.join(SETTINGS_FILENAME), &guard)?;
+        }
+        Ok(guard.webdav_password.clone())
+    }
+
+    #[cfg(target_os = "android")]
+    async fn attach_android_hub_mount(
+        &self,
+        id: DeviceId,
+        device_name: &str,
+        remote_client: Arc<dyn RemoteFsClient>,
+        opts: MountOptionsInput,
+    ) -> Result<MountInfo> {
+        let (hub_port, auth_required, persistent_pw) = {
+            let mut s = self
+                .settings
+                .write()
+                .map_err(|_| CrodefError::Backend("settings lock poisoned".into()))?;
+            let mut changed = false;
+            if s.webdav_hub_port == 0 {
+                s.webdav_hub_port = default_webdav_hub_port();
+                changed = true;
+            }
+            if let Some(req) = opts.webdav_auth_required {
+                if s.webdav_auth_required != req {
+                    s.webdav_auth_required = req;
+                    changed = true;
+                }
+            }
+            if let Some(ref pw) = opts.webdav_password {
+                if !pw.is_empty() && s.webdav_password.as_deref() != Some(pw.as_str()) {
+                    s.webdav_password = Some(pw.clone());
+                    changed = true;
+                }
+            }
+            if s.webdav_password.as_deref().map(str::is_empty).unwrap_or(true) {
+                s.webdav_password = Some(crodef_webdav::generate_webdav_password());
+                changed = true;
+            }
+            if changed {
+                save_settings_atomic(&self.data_dir.join(SETTINGS_FILENAME), &s)?;
+            }
+            let target_port = opts
+                .webdav_port
+                .filter(|&p| p > 0)
+                .unwrap_or(s.webdav_hub_port);
+            (target_port, s.webdav_auth_required, s.webdav_password.clone())
+        };
+
+        let mut hub_guard = self.webdav_hub.lock().await;
+        let need_start = match hub_guard.as_ref() {
+            Some(h) => !h.is_active(),
+            None => true,
+        };
+        if need_start {
+            if let Some(old) = hub_guard.take() {
+                let _ = old.shutdown().await;
+            }
+            let hub = crodef_webdav::start_webdav_hub(crodef_webdav::WebDavHubOptions {
+                port: hub_port,
+                auth_required,
+                password: persistent_pw.clone(),
+            })
+            .await?;
+            *hub_guard = Some(hub);
+        } else if let Some(ref hub) = *hub_guard {
+            if hub.auth_required() != auth_required || opts.webdav_password.is_some() {
+                hub.set_credentials(auth_required, persistent_pw);
+            }
+        }
+
+        let hub = hub_guard.as_ref().expect("webdav_hub initialized");
+        let peer_mount = hub.attach_peer(id.as_str(), device_name, remote_client)?;
+        let info = webdav_hub_mount_info(
+            id.as_str(),
+            &peer_mount.device_name,
+            &peer_mount.peer_url,
+            peer_mount.username.clone(),
+            peer_mount.password.clone(),
+            true,
+        );
+        self.mounts.lock().await.insert(
+            id,
+            ActiveMount::AndroidWebDavHub {
+                device_name: peer_mount.device_name,
+                peer_url: peer_mount.peer_url,
+            },
+        );
+        Ok(info)
+    }
+
+    #[cfg(target_os = "android")]
+    async fn detach_android_hub_peer(&self, id: &DeviceId) {
+        let mut hub_guard = self.webdav_hub.lock().await;
+        let should_shutdown = if let Some(ref hub) = *hub_guard {
+            hub.detach_peer(id.as_str());
+            hub.peer_count() == 0
+        } else {
+            false
+        };
+        if should_shutdown {
+            if let Some(hub) = hub_guard.take() {
+                let _ = hub.shutdown().await;
+            }
+        }
     }
 
     pub fn client_stat(&self, device_id: &str, vpath: &str) -> Result<VfsMetadata> {
@@ -1872,6 +2396,11 @@ fn save_settings_atomic(path: &Path, settings: &NodeSettings) -> Result<()> {
     let tmp = parent.join(format!(".{SETTINGS_FILENAME}.tmp"));
     let json = serde_json::to_vec_pretty(settings)?;
     std::fs::write(&tmp, json)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
+    }
     std::fs::rename(&tmp, path)?;
     Ok(())
 }

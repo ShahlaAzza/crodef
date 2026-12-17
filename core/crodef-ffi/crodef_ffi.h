@@ -48,10 +48,17 @@ char* crodef_list_trusted_devices(void);
 char* crodef_revoke_device(const char* device_id);
 char* crodef_disconnect_peer(const char* device_id);
 
-/* Desktop Mounts */
+/* Desktop & Mobile Mounts + WebDAV Hub */
 char* crodef_mount_device(const char* device_id, const char* mount_opts_json);
 char* crodef_unmount_device(const char* device_id);
 char* crodef_desktop_env_status(void);
+char* crodef_rotate_webdav_password(void);
+
+/* Local Folder Mirrors */
+char* crodef_configure_mirror(const char* config_json);
+char* crodef_remove_mirror(const char* device_id, bool delete_local_files);
+char* crodef_sync_mirror_now(const char* device_id);
+char* crodef_list_mirrors(void);
 
 /* Client FS */
 char* crodef_client_stat(const char* device_id, const char* vpath);

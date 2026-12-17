@@ -12,7 +12,10 @@ use crodef_types::{
     AccessLevel, OsType, ShareBackend, ShareId, SharedFolder, TrustStoreBackend, TrustedDevice,
 };
 use crodef_vfs::{ShareRegistry, VirtualFs};
-use crodef_webdav::{WebDavMountHandle, WebDavMountOptions, mount_webdav};
+use crodef_webdav::{
+    DEFAULT_WEBDAV_HUB_PORT, WebDavHubOptions, WebDavMountHandle, WebDavMountOptions,
+    generate_webdav_password, mount_webdav, start_webdav_hub,
+};
 use tempfile::TempDir;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
@@ -916,6 +919,7 @@ async fn live_webdav_port_fallback_no_auth_and_drop_shutdown() {
             WebDavMountOptions {
                 port: Some(busy_port),
                 auth_required: false,
+                password: None,
             },
         )
         .await
@@ -947,6 +951,395 @@ async fn live_webdav_port_fallback_no_auth_and_drop_shutdown() {
     assert!(closed, "Drop must shut down WebDAV listener");
 
     drop(blocker);
+    rig.client.close().await;
+    rig.server.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_mount_webdav_uses_supplied_password_and_generates_csprng_password() {
+    let generated = generate_webdav_password();
+    assert_eq!(generated.len(), 16);
+    assert!(generated.bytes().all(|b| b.is_ascii_alphanumeric()));
+
+    let rig = setup_live_rig().await;
+    let custom_pw = "PersistentPass99";
+    let handle = mount_webdav(
+        rig.client.clone(),
+        "SuppliedPassPeer",
+        WebDavMountOptions {
+            port: None,
+            auth_required: true,
+            password: Some(custom_pw.to_string()),
+        },
+    )
+    .await
+    .unwrap();
+
+    assert_eq!(handle.username(), Some("crodef"));
+    assert_eq!(handle.password(), Some(custom_pw));
+
+    let unauth = send_http(handle.port(), "GET", "/rw/hello.txt", &[], b"").await;
+    assert_eq!(unauth.status, 401);
+
+    let auth_val = basic_auth_value("crodef", custom_pw);
+    let ok = send_http(
+        handle.port(),
+        "GET",
+        "/rw/hello.txt",
+        &[("Authorization", &auth_val)],
+        b"",
+    )
+    .await;
+    assert_eq!(ok.status, 200);
+    assert_eq!(ok.body, b"hello from crodef webdav");
+
+    handle.unmount().await.unwrap();
+    rig.client.close().await;
+    rig.server.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_webdav_hub_multipeer_crud_rotation_detach_and_shutdown() {
+    let rig_a = setup_live_rig().await;
+    let rig_b = setup_live_rig().await;
+
+    // Give PeerB distinct content so we prove requests route to distinct backends.
+    fs::write(rig_b.rw_dir.join("peer_b_only.txt"), b"from-peer-b").unwrap();
+
+    // Verify default options constant.
+    assert_eq!(DEFAULT_WEBDAV_HUB_PORT, 22448);
+    assert_eq!(WebDavHubOptions::default().port, DEFAULT_WEBDAV_HUB_PORT);
+
+    // Occupy a loopback port so start_webdav_hub also exercises busy-port fallback to 127.0.0.1:0.
+    let blocker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let busy_port = blocker.local_addr().unwrap().port();
+
+    let initial_pw = "HubSecretPass123";
+    let hub = start_webdav_hub(WebDavHubOptions {
+        port: busy_port,
+        auth_required: true,
+        password: Some(initial_pw.to_string()),
+    })
+    .await
+    .expect("start_webdav_hub should succeed");
+
+    let port = hub.port();
+    assert!(port > 0);
+    assert_ne!(port, busy_port);
+    assert!(hub.is_active());
+    assert!(hub.auth_required());
+    assert_eq!(hub.username(), Some("crodef"));
+    assert_eq!(hub.password().as_deref(), Some(initial_pw));
+    assert_eq!(hub.url(), format!("http://127.0.0.1:{port}/"));
+    assert_eq!(hub.peer_count(), 0);
+    assert!(hub.mounted_device_ids().is_empty());
+
+    let mount_a = hub
+        .attach_peer("dev-a", "PeerA", rig_a.client.clone())
+        .expect("attach PeerA");
+    assert_eq!(mount_a.folder_name, "PeerA");
+    assert_eq!(mount_a.peer_url, format!("http://127.0.0.1:{port}/PeerA/"));
+    assert_eq!(mount_a.username.as_deref(), Some("crodef"));
+    assert_eq!(mount_a.password.as_deref(), Some(initial_pw));
+
+    let mount_b = hub
+        .attach_peer("dev-b", "PeerB", rig_b.client.clone())
+        .expect("attach PeerB");
+    assert_eq!(mount_b.folder_name, "PeerB");
+    assert_eq!(mount_b.peer_url, format!("http://127.0.0.1:{port}/PeerB/"));
+
+    // Attach colliding display name with space to check sanitization, disambiguation & URL encoding.
+    let mount_c = hub
+        .attach_peer("dev-c", "Peer A", rig_a.client.clone())
+        .expect("attach Peer A");
+    assert_eq!(mount_c.folder_name, "Peer A");
+    assert_eq!(
+        mount_c.peer_url,
+        format!("http://127.0.0.1:{port}/Peer%20A/")
+    );
+    let mount_d = hub
+        .attach_peer("dev-d", "Peer A", rig_b.client.clone())
+        .expect("attach colliding Peer A");
+    assert_eq!(mount_d.folder_name, "Peer A (2)");
+    assert_eq!(
+        mount_d.peer_url,
+        format!("http://127.0.0.1:{port}/Peer%20A%20%282%29/")
+    );
+
+    // Re-attaching an existing device_id updates cleanly without duplicating peer count.
+    let mount_a_updated = hub
+        .attach_peer("dev-a", "PeerA", rig_a.client.clone())
+        .expect("re-attach PeerA");
+    assert_eq!(mount_a_updated.folder_name, "PeerA");
+    assert_eq!(hub.peer_count(), 4);
+    assert!(hub.detach_peer("dev-c"));
+    assert!(hub.detach_peer("dev-d"));
+    assert_eq!(hub.peer_count(), 2);
+    assert_eq!(
+        hub.mounted_device_ids(),
+        vec!["dev-a".to_string(), "dev-b".to_string()]
+    );
+
+    let auth_initial = basic_auth_value("crodef", initial_pw);
+    let auth = [("Authorization", auth_initial.as_str())];
+
+    // 1. PROPFIND / (Depth: 1) lists both attached peers (PeerA and PeerB).
+    let pf_root = send_http(
+        port,
+        "PROPFIND",
+        "/",
+        &[("Authorization", &auth_initial), ("Depth", "1")],
+        b"",
+    )
+    .await;
+    assert_eq!(pf_root.status, 207);
+    let pf_root_xml = pf_root.body_str();
+    assert!(pf_root_xml.contains("<D:href>/</D:href>"));
+    assert!(pf_root_xml.contains("<D:href>/PeerA/</D:href>"));
+    assert!(pf_root_xml.contains("<D:href>/PeerB/</D:href>"));
+
+    // PROPFIND /PeerB (Depth: 1) lists PeerB shares.
+    let pf_b = send_http(
+        port,
+        "PROPFIND",
+        "/PeerB",
+        &[("Authorization", &auth_initial), ("Depth", "1")],
+        b"",
+    )
+    .await;
+    assert_eq!(pf_b.status, 207);
+    assert!(pf_b.body_str().contains("<D:href>/PeerB/rw/</D:href>"));
+    assert!(pf_b.body_str().contains("<D:href>/PeerB/ro/</D:href>"));
+
+    // 2. GET / Range 206 / PUT / MKCOL / DELETE under /PeerA/rw/... and 403 on /PeerB/ro/... and /.
+    let get_a = send_http(port, "GET", "/PeerA/rw/hello.txt", &auth, b"").await;
+    assert_eq!(get_a.status, 200);
+    assert_eq!(get_a.body, b"hello from crodef webdav");
+
+    let get_b_unique = send_http(port, "GET", "/PeerB/rw/peer_b_only.txt", &auth, b"").await;
+    assert_eq!(get_b_unique.status, 200);
+    assert_eq!(get_b_unique.body, b"from-peer-b");
+
+    let expected_large_a = fs::read(rig_a.rw_dir.join("large.bin")).unwrap();
+    let range_a = send_http(
+        port,
+        "GET",
+        "/PeerA/rw/large.bin",
+        &[("Authorization", &auth_initial), ("Range", "bytes=100-499")],
+        b"",
+    )
+    .await;
+    assert_eq!(range_a.status, 206);
+    assert_eq!(range_a.body, &expected_large_a[100..=499]);
+
+    let put_a = send_http(port, "PUT", "/PeerA/rw/hub_created.txt", &auth, b"hub-put-ok").await;
+    assert_eq!(put_a.status, 201);
+    assert_eq!(
+        fs::read(rig_a.rw_dir.join("hub_created.txt")).unwrap(),
+        b"hub-put-ok"
+    );
+
+    let mkcol_a = send_http(port, "MKCOL", "/PeerA/rw/hub_dir", &auth, b"").await;
+    assert_eq!(mkcol_a.status, 201);
+    assert!(rig_a.rw_dir.join("hub_dir").is_dir());
+
+    let del_a_file = send_http(port, "DELETE", "/PeerA/rw/hub_created.txt", &auth, b"").await;
+    assert_eq!(del_a_file.status, 204);
+    assert!(!rig_a.rw_dir.join("hub_created.txt").exists());
+
+    let del_a_dir = send_http(port, "DELETE", "/PeerA/rw/hub_dir", &auth, b"").await;
+    assert_eq!(del_a_dir.status, 204);
+    assert!(!rig_a.rw_dir.join("hub_dir").exists());
+
+    // 403 enforcement on /PeerB/ro/..., /, /PeerA, /PeerA/rw, and cross-peer MOVE.
+    assert_eq!(
+        send_http(port, "PUT", "/PeerB/ro/denied.txt", &auth, b"no")
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        send_http(port, "MKCOL", "/PeerB/ro/denied_dir", &auth, b"")
+            .await
+            .status,
+        403
+    );
+    assert_eq!(
+        send_http(port, "DELETE", "/PeerB/ro/readme.txt", &auth, b"")
+            .await
+            .status,
+        403
+    );
+    assert_eq!(send_http(port, "PUT", "/denied.txt", &auth, b"no").await.status, 403);
+    assert_eq!(send_http(port, "MKCOL", "/NewPeer", &auth, b"").await.status, 403);
+    assert_eq!(send_http(port, "DELETE", "/", &auth, b"").await.status, 403);
+    assert_eq!(send_http(port, "DELETE", "/PeerA", &auth, b"").await.status, 403);
+    assert_eq!(send_http(port, "DELETE", "/PeerA/rw", &auth, b"").await.status, 403);
+    // Regression guard: DELETE /PeerA/rw must NOT wipe children of /PeerA/rw!
+    assert!(rig_a.rw_dir.join("hello.txt").exists());
+
+    assert_eq!(
+        send_http(
+            port,
+            "MOVE",
+            "/PeerA/rw/hello.txt",
+            &[
+                ("Authorization", &auth_initial),
+                ("Destination", "/PeerB/rw/stolen.txt"),
+            ],
+            b"",
+        )
+        .await
+        .status,
+        403
+    );
+    assert!(rig_a.rw_dir.join("hello.txt").exists());
+    assert!(!rig_b.rw_dir.join("stolen.txt").exists());
+
+    // 3. Live set_credentials password rotation without restarting listener.
+    let (new_user, new_pw_opt) = hub.set_credentials(true, Some("RotatedSecret456".to_string()));
+    assert_eq!(new_user.as_deref(), Some("crodef"));
+    assert_eq!(new_pw_opt.as_deref(), Some("RotatedSecret456"));
+    assert_eq!(hub.port(), port);
+    assert_eq!(hub.password().as_deref(), Some("RotatedSecret456"));
+
+    // Old password immediately returns 401; new password immediately returns 200.
+    let old_rejected = send_http(port, "GET", "/PeerA/rw/hello.txt", &auth, b"").await;
+    assert_eq!(old_rejected.status, 401);
+
+    let auth_rotated = basic_auth_value("crodef", "RotatedSecret456");
+    let new_accepted = send_http(
+        port,
+        "GET",
+        "/PeerA/rw/hello.txt",
+        &[("Authorization", &auth_rotated)],
+        b"",
+    )
+    .await;
+    assert_eq!(new_accepted.status, 200);
+    assert_eq!(new_accepted.body, b"hello from crodef webdav");
+
+    // Auto-generated rotation when password=None, and auth toggle off/on.
+    let (_, gen_pw) = hub.set_credentials(true, None);
+    let gen_pw = gen_pw.expect("generated password");
+    assert_eq!(gen_pw.len(), 16);
+    assert_ne!(gen_pw, "RotatedSecret456");
+    let auth_gen = basic_auth_value("crodef", &gen_pw);
+    assert_eq!(
+        send_http(
+            port,
+            "GET",
+            "/PeerA/rw/hello.txt",
+            &[("Authorization", &auth_gen)],
+            b"",
+        )
+        .await
+        .status,
+        200
+    );
+
+    let (no_user, no_pw) = hub.set_credentials(false, None);
+    assert_eq!(no_user, None);
+    assert_eq!(no_pw, None);
+    assert!(!hub.auth_required());
+    assert_eq!(hub.username(), None);
+    assert_eq!(hub.password(), None);
+    assert_eq!(
+        send_http(port, "GET", "/PeerA/rw/hello.txt", &[], b"")
+            .await
+            .status,
+        200
+    );
+
+    // 4. detach_peer removes peer folder cleanly.
+    assert!(hub.detach_peer("dev-b"));
+    assert!(!hub.detach_peer("dev-b"));
+    assert_eq!(hub.peer_count(), 1);
+    assert_eq!(hub.mounted_device_ids(), vec!["dev-a".to_string()]);
+    assert_eq!(
+        send_http(port, "GET", "/PeerB/rw/peer_b_only.txt", &[], b"")
+            .await
+            .status,
+        404
+    );
+    let pf_after_detach = send_http(port, "PROPFIND", "/", &[("Depth", "1")], b"").await;
+    assert_eq!(pf_after_detach.status, 207);
+    let after_xml = pf_after_detach.body_str();
+    assert!(after_xml.contains("<D:href>/PeerA/</D:href>"));
+    assert!(!after_xml.contains("/PeerB/"));
+
+    // 5. shutdown() closes socket cleanly.
+    hub.shutdown().await.expect("hub shutdown should succeed");
+    let connect_err = TcpStream::connect(("127.0.0.1", port))
+        .await
+        .expect_err("hub listener must be closed after shutdown");
+    assert_eq!(connect_err.kind(), std::io::ErrorKind::ConnectionRefused);
+
+    drop(blocker);
+    rig_a.client.close().await;
+    rig_a.server.shutdown();
+    rig_b.client.close().await;
+    rig_b.server.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn live_webdav_hub_keepalive_rotation_copy_guard_and_drop_cleanup() {
+    let rig = setup_live_rig().await;
+    let hub = start_webdav_hub(WebDavHubOptions {
+        port: 0,
+        auth_required: true,
+        password: Some("FirstPass1234567".to_string()),
+    })
+    .await
+    .unwrap();
+    let port = hub.port();
+    hub.attach_peer("dev-1", "Alpha", rig.client.clone())
+        .unwrap();
+
+    // Verify keep-alive connection immediately sees live set_credentials rotation + COPY guard.
+    {
+        let mut ka_stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let auth1 = basic_auth_value("crodef", "FirstPass1234567");
+        let req1 = format!(
+            "GET /Alpha/rw/hello.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth1}\r\n\r\n"
+        );
+        ka_stream.write_all(req1.as_bytes()).await.unwrap();
+        let res1 = read_http_response(&mut ka_stream, false).await;
+        assert_eq!(res1.status, 200);
+        assert_eq!(res1.body, b"hello from crodef webdav");
+
+        // Rotate password while keep-alive socket stays open.
+        hub.set_credentials(true, Some("SecondPass765432".to_string()));
+
+        // Same keep-alive socket with old credentials must immediately get 401.
+        ka_stream.write_all(req1.as_bytes()).await.unwrap();
+        let res2 = read_http_response(&mut ka_stream, false).await;
+        assert_eq!(res2.status, 401);
+
+        // Same keep-alive socket with new credentials must immediately succeed.
+        let auth2 = basic_auth_value("crodef", "SecondPass765432");
+        let req3 = format!(
+            "COPY /Alpha/rw/hello.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: {auth2}\r\nDestination: /Alpha/rw\r\nOverwrite: T\r\nConnection: close\r\n\r\n"
+        );
+        ka_stream.write_all(req3.as_bytes()).await.unwrap();
+        let res3 = read_http_response(&mut ka_stream, false).await;
+        assert_eq!(res3.status, 403);
+        assert!(rig.rw_dir.join("hello.txt").exists());
+    }
+
+    // Dropping hub without calling .shutdown().await must close listener cleanly.
+    drop(hub);
+    let mut closed = false;
+    for _ in 0..50 {
+        tokio::task::yield_now().await;
+        if TcpStream::connect(("127.0.0.1", port)).await.is_err() {
+            closed = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(closed, "Drop must shut down WebDavHub listener");
+
     rig.client.close().await;
     rig.server.shutdown();
 }

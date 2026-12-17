@@ -730,3 +730,82 @@ pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeUnmountAll<'
         Ok(envelope_from_result(res))
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeConfigureMirror<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    config_json: JString<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |env| {
+        if config_json.is_null() {
+            return Ok(crodef_err_json(&CrodefError::InvalidInput(
+                "config_json must not be null".into(),
+            )));
+        }
+        let raw = config_json.try_to_string(env)?;
+        let res = CrodefNode::global().and_then(|n| n.configure_mirror(&raw));
+        Ok(envelope_from_result(res))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeRemoveMirror<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    device_id: JString<'caller>,
+    delete_local_files: jboolean,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |env| {
+        if device_id.is_null() {
+            return Ok(crodef_err_json(&CrodefError::InvalidInput(
+                "device_id must not be null".into(),
+            )));
+        }
+        let id = device_id.try_to_string(env)?;
+        let res = CrodefNode::global()
+            .and_then(|n| n.remove_mirror(&id, delete_local_files))
+            .map(|removed| serde_json::json!({ "removed": removed }));
+        Ok(envelope_from_result(res))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeSyncMirrorNow<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    device_id: JString<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |env| {
+        if device_id.is_null() {
+            return Ok(crodef_err_json(&CrodefError::InvalidInput(
+                "device_id must not be null".into(),
+            )));
+        }
+        let id = device_id.try_to_string(env)?;
+        let res = CrodefNode::global().and_then(|n| n.sync_mirror_now(&id));
+        Ok(envelope_from_result(res))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeListMirrors<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |_env| {
+        let res = CrodefNode::global().and_then(|n| n.list_mirrors());
+        Ok(envelope_from_result(res))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeRotateWebdavPassword<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |_env| {
+        let res = CrodefNode::global().and_then(|n| n.rotate_webdav_password());
+        Ok(envelope_from_result(res))
+    })
+}

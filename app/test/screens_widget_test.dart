@@ -91,7 +91,7 @@ void main() {
         tester,
         platform: CrodefPlatform.android,
       );
-      expect(find.text('Open in System Files'), findsNWidgets(2));
+      expect(find.text('Open in System Files'), findsWidgets);
       expect(find.byKey(const Key('mount_toggle_dev-phone-1')), findsOneWidget);
       expect(
         find.byKey(const Key('auto_mount_toggle_dev-phone-1')),
@@ -99,9 +99,19 @@ void main() {
       );
       expect(
         find.text('Mount target: System Files & Local WebDAV (127.0.0.1)'),
-        findsNWidgets(2),
+        findsWidgets,
       );
       expect(find.byKey(const Key('browse_files_dev-phone-1')), findsOneWidget);
+      expect(find.byKey(const Key('enable_mirror_dev-phone-1')), findsOneWidget);
+
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('open_files_dev-win-1')),
+        120,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.byKey(const Key('open_files_dev-win-1')), findsOneWidget);
+      expect(find.byKey(const Key('browse_files_dev-win-1')), findsOneWidget);
       androidCtrl.dispose();
     });
 
@@ -143,7 +153,12 @@ void main() {
         find.text('Mounted in System Files & Local WebDAV'),
         findsOneWidget,
       );
-      expect(find.text('http://127.0.0.1:42440/'), findsOneWidget);
+      expect(find.text('http://127.0.0.1:22448/Pixel-9/'), findsOneWidget);
+      expect(find.text('http://127.0.0.1:22448/'), findsOneWidget);
+      expect(
+        find.text('Add once in Material Files, Solid Explorer, MiXplorer, or VLC'),
+        findsOneWidget,
+      );
       expect(find.text('crodef'), findsOneWidget);
       expect(find.text('••••••••••••'), findsOneWidget);
 
@@ -157,8 +172,12 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('testpass1234abcd'), findsOneWidget);
 
-      // Copy URL, Copy Password, Copy Auth URL.
+      // Copy Device URL, Hub URL, Password, and Auth URL.
       await tester.tap(find.byKey(const Key('copy_webdav_url_dev-phone-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('copy_webdav_hub_url_dev-phone-1')),
+      );
       await tester.pumpAndSettle();
       await tester.tap(find.byKey(const Key('copy_webdav_pass_dev-phone-1')));
       await tester.pumpAndSettle();
@@ -167,9 +186,10 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(copiedTexts, [
-        'http://127.0.0.1:42440/',
+        'http://127.0.0.1:22448/Pixel-9/',
+        'http://127.0.0.1:22448/',
         'testpass1234abcd',
-        'http://crodef:testpass1234abcd@127.0.0.1:42440/',
+        'http://crodef:testpass1234abcd@127.0.0.1:22448/Pixel-9/',
       ]);
 
       // Pin Home Shortcut button.
@@ -187,6 +207,101 @@ void main() {
       await tester.tap(find.byKey(const Key('auto_mount_toggle_dev-win-1')));
       await tester.pumpAndSettle();
       expect(ctrl.isAutoMountEnabled('dev-win-1'), isTrue);
+    });
+
+    testWidgets('Android DevicesScreen configures, syncs, opens, and removes Local Folder Mirror', (
+      tester,
+    ) async {
+      final backend = FakeCrodefBackend()
+        ..nextSyncSkippedOversized = 1
+        ..nextSyncConflicts = 1;
+      final bridge = FakePlatformBridge(
+        simulatedPlatform: CrodefPlatform.android,
+        allFilesAccess: false,
+      );
+      final ctrl = await pumpCrodef(tester, backend: backend, bridge: bridge);
+      addTearDown(ctrl.dispose);
+
+      // Enable Local Mirror button appears per device.
+      final enableBtn = find.byKey(const Key('enable_mirror_dev-phone-1'));
+      final devicesScrollable = find.byType(Scrollable).first;
+      await scrollAndReveal(
+        tester,
+        enableBtn,
+        120,
+        scrollable: devicesScrollable,
+      );
+      expect(enableBtn, findsOneWidget);
+      await tester.tap(enableBtn);
+      await tester.pumpAndSettle();
+
+      // Dialog prompts for All Files Access when not granted.
+      final grantBtn = find.byKey(const Key('mirror_grant_all_files_dev-phone-1'));
+      expect(grantBtn, findsOneWidget);
+      await tester.tap(grantBtn);
+      await tester.pumpAndSettle();
+      expect(bridge.requestAllFilesCalls, 1);
+      expect(grantBtn, findsNothing);
+
+      // Select Two-Way Sync + 500 MB and save.
+      await tester.tap(find.text('Two-Way Sync'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('mirror_size_500_dev-phone-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('save_mirror_confirm_dev-phone-1')));
+      await tester.pumpAndSettle();
+
+      expect(backend.configureMirrorCalls.length, 1);
+      expect(backend.configureMirrorCalls.single.mode, MirrorMode.twoWay);
+      expect(backend.configureMirrorCalls.single.maxFileSizeMb, 500);
+      expect(
+        find.text('/storage/emulated/0/Crodef/Pixel-9'),
+        findsOneWidget,
+      );
+      expect(find.text('Two-Way'), findsOneWidget);
+      expect(find.textContaining('0 files'), findsOneWidget);
+
+      // Sync Now -> updates counts + runs MediaScanner.
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('sync_mirror_dev-phone-1')),
+        120,
+        scrollable: devicesScrollable,
+      );
+      await tester.tap(find.byKey(const Key('sync_mirror_dev-phone-1')));
+      await tester.pumpAndSettle();
+      expect(backend.syncMirrorNowCalls, ['dev-phone-1']);
+      expect(bridge.scanLocalMirrorCalls, [
+        ['/storage/emulated/0/Crodef/Pixel-9/notes.txt'],
+      ]);
+      expect(find.textContaining('2 files'), findsOneWidget);
+      expect(find.textContaining('1 oversized skipped'), findsOneWidget);
+      expect(find.textContaining('1 conflict preserved'), findsOneWidget);
+
+      // Open Folder -> calls openLocalMirrorFolder.
+      await tester.tap(find.byKey(const Key('open_mirror_dev-phone-1')));
+      await tester.pumpAndSettle();
+      expect(
+        bridge.openedLocalMirrorFolders,
+        ['/storage/emulated/0/Crodef/Pixel-9'],
+      );
+
+      // Remove with optional delete-local-files checkbox.
+      await tester.tap(find.byKey(const Key('remove_mirror_dev-phone-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('remove_mirror_delete_files_dev-phone-1')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('confirm_remove_mirror_dev-phone-1')),
+      );
+      await tester.pumpAndSettle();
+      expect(backend.removeMirrorCalls, [('dev-phone-1', true)]);
+      expect(
+        find.byKey(const Key('enable_mirror_dev-phone-1')),
+        findsOneWidget,
+      );
     });
 
     testWidgets('toggles auto-mount chip and browses/downloads remote files', (
@@ -532,12 +647,28 @@ void main() {
     testWidgets('renders Android SAF + optional All Files Access & Windows WinFsp card', (
       tester,
     ) async {
+      final copiedTexts = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<Object?, Object?>;
+          copiedTexts.add(args['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final androidBackend = FakeCrodefBackend();
       final androidBridge = FakePlatformBridge(
         simulatedPlatform: CrodefPlatform.android,
       );
       final androidCtrl = await pumpCrodef(
         tester,
         platform: CrodefPlatform.android,
+        backend: androidBackend,
         bridge: androidBridge,
       );
       await tester.tap(find.text('Settings'));
@@ -570,10 +701,33 @@ void main() {
         find.text('Android Mounted Storage (System Files & WebDAV)'),
         findsOneWidget,
       );
+      expect(find.text('WebDAV Hub'), findsOneWidget);
+      expect(find.text('http://127.0.0.1:22448/'), findsOneWidget);
+      expect(find.textContaining('System Files:'), findsOneWidget);
       expect(
-        find.textContaining('http://127.0.0.1:<port>/'),
+        find.textContaining('Material Files / Solid Explorer / MiXplorer / VLC:'),
         findsOneWidget,
       );
+      expect(
+        find.textContaining('ZArchiver / OEM File Managers:'),
+        findsOneWidget,
+      );
+
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('copy_webdav_hub_url')),
+        120,
+        scrollable: androidSettingsScroll,
+      );
+      await tester.tap(find.byKey(const Key('copy_webdav_hub_url')));
+      await tester.pumpAndSettle();
+      expect(copiedTexts, ['http://127.0.0.1:22448/']);
+
+      await tester.tap(find.byKey(const Key('rotate_webdav_password_btn')));
+      await tester.pumpAndSettle();
+      expect(androidBackend.rotateWebdavPasswordCalls, 1);
+      expect(androidCtrl.state?.webdavHub?.password, 'rotatedpass_1');
+
       await scrollAndReveal(
         tester,
         find.byKey(const Key('android_only_mounted_switch')),

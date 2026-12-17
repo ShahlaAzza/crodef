@@ -98,11 +98,23 @@ class FakeCrodefBackend extends CrodefBackend {
   final List<String> mountCalls = [];
   final List<(String, MountOptions?)> mountOptionCalls = [];
   final List<String> unmountCalls = [];
+  final List<MirrorConfigInput> configureMirrorCalls = [];
+  final List<(String, bool)> removeMirrorCalls = [];
+  final List<String> syncMirrorNowCalls = [];
+  int listMirrorsCalls = 0;
+  int rotateWebdavPasswordCalls = 0;
   final Map<String, List<VfsDirEntry>> remoteDirs = {};
   final Map<String, Uint8List> remoteFiles = {};
 
   int _shareSeq = 1;
   int _sasSeq = 1;
+  int _hubPassSeq = 1;
+  String hubPassword = 'testpass1234abcd';
+  int nextSyncFilesDelta = 2;
+  int nextSyncBytesDelta = 2048;
+  int nextSyncSkippedOversized = 0;
+  int nextSyncSkippedReadonly = 0;
+  int nextSyncConflicts = 0;
   String nextSasCode = '482910';
 
   @override
@@ -353,12 +365,29 @@ class FakeCrodefBackend extends CrodefBackend {
   @override
   Future<CrodefResult<bool>> revokeDevice(String deviceId) async {
     revokeCalls.add(deviceId);
+    final nextMounts = state.mounts.where((m) => m.deviceId != deviceId).toList();
+    final nextMirrors = state.mirrors.where((m) => m.deviceId != deviceId).toList();
+    final hub = state.webdavHub;
+    final nextHubDevices =
+        (hub?.mountedDevices ?? const <String>[]).where((id) => id != deviceId).toList();
     state = state.copyWith(
       trustedDevices: [
         for (final d in state.trustedDevices)
           d.id == deviceId ? d.copyWith(revoked: true) : d,
       ],
-      mounts: state.mounts.where((m) => m.deviceId != deviceId).toList(),
+      mounts: nextMounts,
+      mirrors: nextMirrors,
+      webdavHub: hub == null
+          ? null
+          : WebDavHubInfo(
+              active: nextHubDevices.isNotEmpty,
+              url: hub.url,
+              port: hub.port,
+              authRequired: hub.authRequired,
+              username: hub.username,
+              password: hub.password,
+              mountedDevices: nextHubDevices,
+            ),
       activeSessions:
           state.activeSessions.where((s) => s.deviceId != deviceId).toList(),
     );
@@ -393,9 +422,13 @@ class FakeCrodefBackend extends CrodefBackend {
     if (isAndroidMount) {
       final port = (options?.webdavPort != null && options!.webdavPort! > 0)
           ? options.webdavPort!
-          : 42440;
-      final url = 'http://127.0.0.1:$port/';
+          : 22448;
+      final hubUrl = 'http://127.0.0.1:$port/';
+      final folder = Uri.encodeComponent(sanitizeMountName(dev.name));
+      final url = '$hubUrl$folder/';
       final authRequired = options?.webdavAuthRequired ?? true;
+      final user = authRequired ? 'crodef' : null;
+      final pass = authRequired ? hubPassword : null;
       info = MountInfo(
         deviceId: deviceId,
         deviceName: dev.name,
@@ -403,9 +436,30 @@ class FakeCrodefBackend extends CrodefBackend {
         mounted: true,
         mountKind: 'android_webdav',
         webdavUrl: url,
-        webdavUsername: authRequired ? 'crodef' : null,
-        webdavPassword: authRequired ? 'testpass1234abcd' : null,
+        webdavUsername: user,
+        webdavPassword: pass,
       );
+      final mountedIds = [
+        ...(state.webdavHub?.mountedDevices ?? const <String>[])
+            .where((id) => id != deviceId),
+        deviceId,
+      ];
+      state = state.copyWith(
+        mounts: [
+          ...state.mounts.where((m) => m.deviceId != deviceId),
+          info,
+        ],
+        webdavHub: WebDavHubInfo(
+          active: true,
+          url: hubUrl,
+          port: port,
+          authRequired: authRequired,
+          username: user,
+          password: pass,
+          mountedDevices: mountedIds,
+        ),
+      );
+      return CrodefResult.ok(info);
     } else {
       info = MountInfo(
         deviceId: deviceId,
@@ -427,8 +481,22 @@ class FakeCrodefBackend extends CrodefBackend {
   @override
   Future<CrodefResult<bool>> unmountDevice(String deviceId) async {
     unmountCalls.add(deviceId);
+    final hub = state.webdavHub;
+    final nextHubDevices =
+        (hub?.mountedDevices ?? const <String>[]).where((id) => id != deviceId).toList();
     state = state.copyWith(
       mounts: state.mounts.where((m) => m.deviceId != deviceId).toList(),
+      webdavHub: hub == null
+          ? null
+          : WebDavHubInfo(
+              active: nextHubDevices.isNotEmpty,
+              url: hub.url,
+              port: hub.port,
+              authRequired: hub.authRequired,
+              username: hub.username,
+              password: hub.password,
+              mountedDevices: nextHubDevices,
+            ),
     );
     return const CrodefResult.ok(true);
   }
@@ -436,6 +504,122 @@ class FakeCrodefBackend extends CrodefBackend {
   @override
   Future<CrodefResult<DesktopEnvStatus>> desktopEnvStatus() async =>
       CrodefResult.ok(desktopEnv);
+
+  @override
+  Future<CrodefResult<MirrorStatus>> configureMirror(
+    MirrorConfigInput config,
+  ) async {
+    configureMirrorCalls.add(config);
+    final dev = state.trustedDevices.firstWhere((d) => d.id == config.deviceId);
+    final prev = state.mirrorFor(config.deviceId);
+    final status = MirrorStatus(
+      deviceId: config.deviceId,
+      deviceName: dev.name,
+      localDir: config.localDir,
+      remoteShares: config.remoteShares,
+      mode: config.mode,
+      maxFileSizeMb: config.maxFileSizeMb,
+      enabled: config.enabled,
+      autoSyncIntervalSecs: config.autoSyncIntervalSecs,
+      lastSyncUnix: prev?.lastSyncUnix,
+      filesSynced: prev?.filesSynced ?? 0,
+      bytesSynced: prev?.bytesSynced ?? 0,
+      skippedOversized: prev?.skippedOversized ?? 0,
+      skippedReadonly: prev?.skippedReadonly ?? 0,
+      conflicts: prev?.conflicts ?? 0,
+      touchedLocalPaths: prev?.touchedLocalPaths ?? const [],
+    );
+    state = state.copyWith(
+      mirrors: [
+        ...state.mirrors.where((m) => m.deviceId != config.deviceId),
+        status,
+      ],
+    );
+    return CrodefResult.ok(status);
+  }
+
+  @override
+  Future<CrodefResult<bool>> removeMirror(
+    String deviceId, {
+    bool deleteLocalFiles = false,
+  }) async {
+    removeMirrorCalls.add((deviceId, deleteLocalFiles));
+    state = state.copyWith(
+      mirrors: state.mirrors.where((m) => m.deviceId != deviceId).toList(),
+    );
+    return const CrodefResult.ok(true);
+  }
+
+  @override
+  Future<CrodefResult<MirrorStatus>> syncMirrorNow(String deviceId) async {
+    syncMirrorNowCalls.add(deviceId);
+    final existing = state.mirrorFor(deviceId);
+    if (existing == null) {
+      return const CrodefResult.err(
+        CrodefError('ENOENT', 'Mirror not configured'),
+      );
+    }
+    final touched = ['${existing.localDir}/notes.txt'];
+    final updated = existing.copyWith(
+      lastSyncUnix: 1700001000,
+      filesSynced: existing.filesSynced + nextSyncFilesDelta,
+      bytesSynced: existing.bytesSynced + nextSyncBytesDelta,
+      skippedOversized: existing.skippedOversized + nextSyncSkippedOversized,
+      skippedReadonly: existing.skippedReadonly + nextSyncSkippedReadonly,
+      conflicts: existing.conflicts + nextSyncConflicts,
+      clearLastError: true,
+      touchedLocalPaths: touched,
+    );
+    state = state.copyWith(
+      mirrors: [
+        ...state.mirrors.where((m) => m.deviceId != deviceId),
+        updated,
+      ],
+    );
+    return CrodefResult.ok(updated);
+  }
+
+  @override
+  Future<CrodefResult<List<MirrorStatus>>> listMirrors() async {
+    listMirrorsCalls++;
+    return CrodefResult.ok(state.mirrors);
+  }
+
+  @override
+  Future<CrodefResult<WebDavHubInfo>> rotateWebdavPassword() async {
+    rotateWebdavPasswordCalls++;
+    hubPassword = 'rotatedpass_${_hubPassSeq++}';
+    final prev = state.webdavHub;
+    final port = prev?.port ?? 22448;
+    final authRequired = prev?.authRequired ?? true;
+    final hub = WebDavHubInfo(
+      active: prev?.active ?? false,
+      url: prev?.url ?? 'http://127.0.0.1:$port/',
+      port: port,
+      authRequired: authRequired,
+      username: authRequired ? 'crodef' : null,
+      password: authRequired ? hubPassword : null,
+      mountedDevices: prev?.mountedDevices ?? const [],
+    );
+    final updatedMounts = [
+      for (final m in state.mounts)
+        m.isAndroidWebDav && authRequired
+            ? MountInfo(
+                deviceId: m.deviceId,
+                deviceName: m.deviceName,
+                location: m.location,
+                mounted: m.mounted,
+                driveLetter: m.driveLetter,
+                mountKind: m.mountKind,
+                webdavUrl: m.webdavUrl,
+                webdavUsername: 'crodef',
+                webdavPassword: hubPassword,
+              )
+            : m,
+    ];
+    state = state.copyWith(webdavHub: hub, mounts: updatedMounts);
+    return CrodefResult.ok(hub);
+  }
 
   @override
   Future<CrodefResult<VfsMetadata>> clientStat(
@@ -566,6 +750,10 @@ class FakePlatformBridge extends PlatformBridge {
   int getAndroidMountPrefsCalls = 0;
   final List<(bool?, bool?)> setAndroidMountPrefsCalls = [];
   final List<(String, String)> pinDeviceShortcutCalls = [];
+  String defaultMirrorRoot = '/storage/emulated/0/Crodef';
+  int getDefaultMirrorRootCalls = 0;
+  final List<String> openedLocalMirrorFolders = [];
+  final List<List<String>> scanLocalMirrorCalls = [];
 
   @override
   CrodefPlatform get platform => simulatedPlatform;
@@ -685,6 +873,24 @@ class FakePlatformBridge extends PlatformBridge {
   }) async {
     pinDeviceShortcutCalls.add((deviceId, deviceName));
     return pinShortcutResult;
+  }
+
+  @override
+  Future<String?> getDefaultMirrorRoot() async {
+    getDefaultMirrorRootCalls++;
+    return defaultMirrorRoot;
+  }
+
+  @override
+  Future<bool> openLocalMirrorFolder(String path) async {
+    openedLocalMirrorFolders.add(path);
+    return true;
+  }
+
+  @override
+  Future<bool> scanLocalMirror(List<String> paths) async {
+    scanLocalMirrorCalls.add(List<String>.from(paths));
+    return true;
   }
 
   @override

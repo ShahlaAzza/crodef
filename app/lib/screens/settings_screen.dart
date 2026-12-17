@@ -339,6 +339,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
     CrodefController ctrl,
   ) {
     final theme = Theme.of(context);
+    final hub = ctrl.state?.webdavHub;
+    final hubUrl = (hub != null && hub.url.isNotEmpty)
+        ? hub.url
+        : 'http://127.0.0.1:22448/';
+    final hubActive = hub?.active ?? false;
+    final mountedCount = hub?.mountedDevices.length ?? 0;
+
     return Card(
       key: const Key('android_mount_settings_card'),
       child: Padding(
@@ -352,13 +359,83 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 fontWeight: FontWeight.w600,
               ),
             ),
-            const SizedBox(height: 6),
-            Text(
-              'Mounted peers appear in Android System Files and at '
-              'http://127.0.0.1:<port>/ for Material Files, Solid Explorer, '
-              'MiXplorer, and VLC.',
-              style: theme.textTheme.bodySmall,
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: theme.colorScheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: theme.colorScheme.outlineVariant),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'WebDAV Hub',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    hubUrl,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    hubActive
+                        ? 'Active • $mountedCount mounted ${mountedCount == 1 ? 'device' : 'devices'}'
+                        : 'Starts automatically on localhost when any device is mounted',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      OutlinedButton.icon(
+                        key: const Key('copy_webdav_hub_url'),
+                        onPressed: () async {
+                          await Clipboard.setData(ClipboardData(text: hubUrl));
+                          if (context.mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('WebDAV Hub URL copied'),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.copy, size: 16),
+                        label: const Text('Copy Hub URL'),
+                      ),
+                      OutlinedButton.icon(
+                        key: const Key('rotate_webdav_password_btn'),
+                        onPressed: ctrl.busy
+                            ? null
+                            : () async {
+                                final rotated =
+                                    await ctrl.rotateWebdavPassword();
+                                if (rotated != null && context.mounted) {
+                                  ScaffoldMessenger.of(context).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('WebDAV password rotated'),
+                                    ),
+                                  );
+                                }
+                              },
+                        icon: const Icon(Icons.password, size: 16),
+                        label: const Text('Rotate Password'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
+            const SizedBox(height: 8),
             SwitchListTile(
               key: const Key('android_only_mounted_switch'),
               contentPadding: EdgeInsets.zero,
@@ -378,11 +455,27 @@ class _SettingsScreenState extends State<SettingsScreen> {
               title: const Text('Protect local WebDAV with password'),
               subtitle: Text(
                 ctrl.androidWebdavAuthRequired
-                    ? 'Generates per-mount HTTP Basic credentials (recommended)'
+                    ? 'Uses persistent HTTP Basic credentials across restarts (recommended)'
                     : 'Local apps can access mounted WebDAV URLs without a password',
               ),
               value: ctrl.androidWebdavAuthRequired,
               onChanged: ctrl.busy ? null : ctrl.setAndroidWebdavAuthRequired,
+            ),
+            const Divider(),
+            Text(
+              'Access Options',
+              style: theme.textTheme.labelMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '• System Files: Open Crodef from Android\'s built-in Files app (supports SAF local-only pickers).\n'
+              '• Material Files / Solid Explorer / MiXplorer / VLC: Add $hubUrl once as a WebDAV server to browse all mounted devices.\n'
+              '• ZArchiver / OEM File Managers: Enable Local Folder Mirror on a device card to sync into /storage/emulated/0/Crodef.',
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: theme.colorScheme.onSurfaceVariant,
+              ),
             ),
           ],
         ),

@@ -127,12 +127,29 @@ object CrodefNativeBridge {
         return false
     }
 
+    fun enabledMirrorCount(): Int {
+        if (!initialized) return 0
+        val stateData = runCatching { JSONObject(nativeGetStateJson()) }
+            .getOrNull()
+            ?.optJSONObject("data") ?: return 0
+        val mirrors = stateData.optJSONArray("mirrors") ?: return 0
+        var count = 0
+        for (i in 0 until mirrors.length()) {
+            val mirror = mirrors.optJSONObject(i) ?: continue
+            if (mirror.optBoolean("enabled", false)) {
+                count++
+            }
+        }
+        return count
+    }
+
     fun syncMountState(context: Context) {
         val appContext = context.applicationContext
         val count = activeMountCount()
+        val mirrorCount = enabledMirrorCount()
         notifyRootsChanged(appContext)
         CrodefMountTileService.requestListeningState(appContext)
-        CrodefHostService.syncMounts(appContext, count)
+        CrodefHostService.syncMounts(appContext, count, mirrorCount)
     }
 
     @JvmStatic
@@ -197,4 +214,19 @@ object CrodefNativeBridge {
 
     @JvmStatic
     external fun nativeAddShare(shareJson: String): String
+
+    @JvmStatic
+    external fun nativeConfigureMirror(configJson: String): String
+
+    @JvmStatic
+    external fun nativeRemoveMirror(deviceId: String, deleteLocalFiles: Boolean): String
+
+    @JvmStatic
+    external fun nativeSyncMirrorNow(deviceId: String): String
+
+    @JvmStatic
+    external fun nativeListMirrors(): String
+
+    @JvmStatic
+    external fun nativeRotateWebdavPassword(): String
 }

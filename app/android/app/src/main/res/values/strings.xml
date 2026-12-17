@@ -7,6 +7,7 @@
     <string name="host_notification_channel_desc">Keeps LAN peer discovery, file sharing, and mounted remote storage active while running in the background.</string>
     <string name="host_notification_title">Crodef Sharing Active</string>
     <string name="mount_notification_title">Mounted Storage Active</string>
+    <string name="mirror_notification_title">Local Mirror Active</string>
     <string name="host_notification_stop">Stop</string>
     <string name="quick_tile_label">Crodef Share</string>
     <string name="quick_tile_subtitle_on">Sharing active</string>

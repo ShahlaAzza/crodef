@@ -33,8 +33,8 @@ jobs:
         with:
           workspaces: core
 
-      - name: Run crodef-webdav and crodef-ffi tests
-        run: cargo test -p crodef-webdav -p crodef-ffi
+      - name: Run crodef-webdav, crodef-sync, and crodef-ffi tests
+        run: cargo test -p crodef-webdav -p crodef-sync -p crodef-ffi
 
       - name: Setup Android SDK and NDK
         uses: android-actions/setup-android@v4
@@ -270,14 +270,14 @@ jobs:
           > This is an **Android-only** feature release. Linux (`.deb`) and Windows (`.exe`) desktop installers remain on the Latest Release (`v0.1.3`).
 
           ### What's New in Android __VER__
-          - **Option A — System Files Mount Control:**
-            - Explicit **Mount / Mounted** and **Auto-mount** chips on Android device cards (`DevicesScreen`).
-            - New **Only show mounted devices in System Files** toggle in **Settings → Android Mounted Storage** (enabled by default) so `CrodefDocumentsProvider` exposes actively mounted peers cleanly.
-            - **Crodef Mount** Quick Settings Tile, **Pin Home Shortcut** per device card, and dual-keepalive `CrodefHostService` so mounted storage stays active even when host sharing is paused or idle-stopped.
-          - **Option B — Localhost WebDAV Bridge (`127.0.0.1`):**
-            - Mounting a paired device on Android also starts an in-process pure-Tokio RFC 4918 WebDAV server bound strictly to `127.0.0.1` with chunked `Range` `GET`/`PUT` streaming and optional per-mount HTTP Basic Auth (`crodef` + CSPRNG password, configurable in Settings).
-            - 1-tap **Copy URL**, **Copy Password**, and **Copy Auth URL** actions in each mounted device card for third-party Android apps including **Material Files**, **Solid Explorer**, **MiXplorer**, **VLC**, and **Kodi**.
-          - **In-Place Upgrade:** Signed with Crodef's persistent release certificate (`v0.1.3+`), updating cleanly over `v0.1.3` without losing paired devices or shared folders.
+          - **Persistent Localhost WebDAV Hub (`127.0.0.1:22448`):**
+            - Single stable WebDAV Hub URL (`http://127.0.0.1:22448/`) exposing every mounted device under `/<DeviceName>/` so apps like **Material Files**, **Solid Explorer**, **MiXplorer**, **VLC**, and **Kodi** only need to be configured once.
+            - Persistent credentials across app restarts plus 1-tap **Rotate Password** in **Settings → Android Mounted Storage**.
+          - **Local Folder Mirror (`crodef-sync` for ZArchiver & OEM File Managers):**
+            - Pure-Rust streaming mirror engine syncing trusted peers into `/storage/emulated/0/Crodef/<DeviceName>` in **Pull Only** or **Two-Way Sync** mode with configurable file size limits (`100 MB` / `500 MB` / `Unlimited`), conflict preservation (`.conflict-*`), background periodic sync in `CrodefHostService`, and `MediaScannerConnection` indexing.
+          - **Android System Files & In-Place Upgrade:**
+            - Added `FLAG_LOCAL_ONLY` to `CrodefDocumentsProvider` roots so Android file pickers requesting local-only providers display Crodef, alongside **Mount / Mounted**, **Auto-mount**, **Crodef Mount** Quick Tile, and **Pin Home Shortcut**.
+            - Signed with Crodef's persistent release certificate (`v0.1.3+`), updating cleanly over `v0.1.3` and `v0.1.4` without losing paired devices or shared folders.
           EOF
           sed -i "s|__TAG__|${TAG}|g; s|__VER__|${VER}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"
 

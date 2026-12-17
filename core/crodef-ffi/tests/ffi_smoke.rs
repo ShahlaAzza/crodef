@@ -9,13 +9,15 @@ use crodef_ffi::saf::SafBridgeDispatcher;
 use crodef_ffi::{
     crodef_add_share, crodef_approve_sas_pairing, crodef_client_create, crodef_client_delete,
     crodef_client_mkdir, crodef_client_read_at, crodef_client_readdir, crodef_client_rename,
-    crodef_client_stat, crodef_client_write_at, crodef_desktop_env_status, crodef_disconnect_peer,
-    crodef_get_state_json, crodef_init, crodef_inject_discovered_peer, crodef_join_qr_pairing,
-    crodef_list_discovered_peers, crodef_list_trusted_devices, crodef_mount_device,
-    crodef_remove_discovered_peer, crodef_remove_share, crodef_revoke_device,
-    crodef_set_device_name, crodef_set_share_access, crodef_shutdown, crodef_start_host,
-    crodef_start_qr_pairing, crodef_start_sas_pairing, crodef_stop_host, crodef_string_free,
-    crodef_unmount_device, CrodefNode, InitConfig,
+    crodef_client_stat, crodef_client_write_at, crodef_configure_mirror, crodef_desktop_env_status,
+    crodef_disconnect_peer, crodef_get_state_json, crodef_init, crodef_inject_discovered_peer,
+    crodef_join_qr_pairing, crodef_list_discovered_peers, crodef_list_mirrors,
+    crodef_list_trusted_devices, crodef_mount_device, crodef_remove_discovered_peer,
+    crodef_remove_mirror, crodef_remove_share, crodef_revoke_device,
+    crodef_rotate_webdav_password, crodef_set_device_name, crodef_set_share_access,
+    crodef_shutdown, crodef_start_host, crodef_start_qr_pairing, crodef_start_sas_pairing,
+    crodef_stop_host, crodef_string_free, crodef_sync_mirror_now, crodef_unmount_device,
+    CrodefNode, InitConfig,
 };
 use crodef_types::{
     AccessLevel, CrodefError, HostStorageBackend, Result, ShareId, VfsDirEntry, VfsMetadata,
@@ -122,6 +124,13 @@ fn ffi_null_pointer_and_uninitialized_safety() {
         let env = take_json(crodef_desktop_env_status());
         let data = assert_ok(&env);
         assert!(data["os"].as_str().is_some());
+
+        // Null pointers on mirror FFI symbols return clean EINVAL errors.
+        assert_eq!(assert_err(&take_json(crodef_configure_mirror(std::ptr::null()))).0, "EINVAL");
+        assert_eq!(assert_err(&take_json(crodef_remove_mirror(std::ptr::null(), false))).0, "EINVAL");
+        assert_eq!(assert_err(&take_json(crodef_sync_mirror_now(std::ptr::null()))).0, "EINVAL");
+        assert_err(&take_json(crodef_list_mirrors()));
+        assert_err(&take_json(crodef_rotate_webdav_password()));
     }
 }
 
@@ -1118,6 +1127,274 @@ fn ffi_mount_peer_webdav_live_and_unmount_all() {
 
     peer_server.shutdown();
     unsafe {
+        assert_ok(&take_json(crodef_shutdown()));
+    }
+}
+
+#[test]
+fn ffi_mirrors_and_webdav_password_rotation_end_to_end() {
+    let _lock = FFI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = ShutdownGuard;
+
+    let node_dir = TempDir::new().unwrap();
+    let peer_dir = TempDir::new().unwrap();
+    let rw_share = peer_dir.path().join("rw_work");
+    let ro_share = peer_dir.path().join("ro_archive");
+    std::fs::create_dir_all(&rw_share).unwrap();
+    std::fs::create_dir_all(&ro_share).unwrap();
+    std::fs::write(rw_share.join("hello.txt"), b"from-desktop").unwrap();
+    std::fs::write(rw_share.join("oversized.bin"), vec![0xABu8; 2 * 1024 * 1024]).unwrap();
+    std::fs::write(ro_share.join("locked.txt"), b"immutable-ro").unwrap();
+
+    let state_dir = node_dir.path().join("state");
+    let init_cfg = serde_json::json!({
+        "data_dir": state_dir,
+        "device_name": "MirrorNode",
+        "bind_ip": "127.0.0.1",
+        "advertise_ip": "127.0.0.1",
+        "sftp_port": 0,
+        "pair_port": 0,
+        "enable_mdns": false
+    });
+
+    unsafe {
+        assert_ok(&take_json(crodef_init(
+            cstr(&init_cfg.to_string()).as_ptr(),
+        )));
+
+        // 1. WebDAV password is generated once & persisted in settings.json; rotation updates it.
+        let settings_path = state_dir.join("settings.json");
+        let settings_1: Value =
+            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        let initial_pw = settings_1["webdav_password"].as_str().unwrap().to_string();
+        assert_eq!(initial_pw.len(), 16);
+        assert_eq!(settings_1["webdav_hub_port"], 22448);
+        assert_eq!(settings_1["webdav_auth_required"], true);
+
+        let rot_1 = take_json(crodef_rotate_webdav_password());
+        let rot_1_data = assert_ok(&rot_1);
+        assert_eq!(rot_1_data["port"], 22448);
+        assert_eq!(rot_1_data["url"], "http://127.0.0.1:22448/");
+        assert_eq!(rot_1_data["auth_required"], true);
+        assert_eq!(rot_1_data["username"], "crodef");
+        let pw_1 = rot_1_data["password"].as_str().unwrap().to_string();
+        assert_eq!(pw_1.len(), 16);
+        assert_ne!(pw_1, initial_pw);
+
+        let rot_2 = take_json(crodef_rotate_webdav_password());
+        let pw_2 = assert_ok(&rot_2)["password"].as_str().unwrap().to_string();
+        assert_eq!(pw_2.len(), 16);
+        assert_ne!(pw_2, pw_1);
+
+        // Persisted across shutdown + re-init.
+        assert_ok(&take_json(crodef_shutdown()));
+        assert_ok(&take_json(crodef_init(
+            cstr(&init_cfg.to_string()).as_ptr(),
+        )));
+        let settings_2: Value =
+            serde_json::from_slice(&std::fs::read(&settings_path).unwrap()).unwrap();
+        assert_eq!(settings_2["webdav_password"].as_str(), Some(pw_2.as_str()));
+
+        // 2. Pair with Peer B and start Peer B's SFTP server.
+        let peer_id = crodef_crypto::DeviceIdentity::generate();
+        let peer_trust = Arc::new(
+            crodef_crypto::FileTrustStore::open(
+                peer_dir.path().join(crodef_crypto::DEFAULT_TRUST_STORE_FILENAME),
+            )
+            .unwrap(),
+        );
+        let peer_pair_id = crodef_protocol::PairingIdentity::from_device_identity(
+            &peer_id,
+            "MirrorPeer",
+            crodef_types::OsType::Linux,
+            22440,
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (mut pair_handle, pair_qr) = rt
+            .block_on(async {
+                let mut p_cfg =
+                    crodef_protocol::PairingWindowConfig::new("127.0.0.1:0".parse().unwrap());
+                p_cfg.advertise_ip = Some("127.0.0.1".parse().unwrap());
+                crodef_protocol::PairingServer::open_qr(peer_pair_id, peer_trust.clone(), p_cfg)
+                    .await
+            })
+            .unwrap();
+        assert_ok(&take_json(crodef_join_qr_pairing(
+            cstr(&pair_qr.to_uri()).as_ptr(),
+        )));
+        let _ = rt.block_on(pair_handle.next_outcome()).unwrap().unwrap();
+        pair_handle.cancel();
+
+        let (peer_server, peer_sftp_addr) = rt.block_on(async {
+            let peer_shares = Arc::new(
+                crodef_vfs::ShareRegistry::open(
+                    peer_dir.path().join(crodef_vfs::DEFAULT_SHARES_FILENAME),
+                )
+                .unwrap(),
+            );
+            peer_shares
+                .add_share(crodef_types::SharedFolder {
+                    id: ShareId::new("rw_work"),
+                    name: "Work".into(),
+                    backend: crodef_types::ShareBackend::PosixPath(rw_share.clone()),
+                    default_access: AccessLevel::ReadWrite,
+                    per_device_access: BTreeMap::new(),
+                    enabled: true,
+                })
+                .await
+                .unwrap();
+            peer_shares
+                .add_share(crodef_types::SharedFolder {
+                    id: ShareId::new("ro_arch"),
+                    name: "Archive".into(),
+                    backend: crodef_types::ShareBackend::PosixPath(ro_share.clone()),
+                    default_access: AccessLevel::ReadOnly,
+                    per_device_access: BTreeMap::new(),
+                    enabled: true,
+                })
+                .await
+                .unwrap();
+            let peer_vfs = Arc::new(crodef_vfs::VirtualFs::with_trust_store(
+                peer_shares,
+                peer_trust.clone(),
+            ));
+            let srv = crodef_protocol::CrodefServer::start(crodef_protocol::CrodefServerConfig::new(
+                "127.0.0.1:0".parse().unwrap(),
+                "MirrorPeer",
+                crodef_types::OsType::Linux,
+                *peer_id.seed_bytes(),
+                peer_trust.clone(),
+                peer_vfs,
+            ))
+            .await
+            .unwrap();
+            let addr = srv.local_addr();
+            (srv, addr)
+        });
+        let peer_dev_str = peer_id.device_id().as_str().to_string();
+        assert_ok(&take_json(crodef_inject_discovered_peer(
+            cstr(
+                &serde_json::json!({
+                    "device_id": peer_dev_str,
+                    "name": "MirrorPeer",
+                    "os": "linux",
+                    "ip": "127.0.0.1",
+                    "sftp_port": peer_sftp_addr.port()
+                })
+                .to_string(),
+            )
+            .as_ptr(),
+        )));
+
+        // 3. Reject unsafe mirror paths.
+        for bad_dir in ["/storage/emulated/0", "/", "/tmp/../escape"] {
+            let bad_cfg = serde_json::json!({
+                "device_id": peer_dev_str,
+                "local_dir": bad_dir,
+                "mode": "pull_only",
+                "max_file_size_mb": 1,
+                "enabled": true
+            });
+            assert_err(&take_json(crodef_configure_mirror(
+                cstr(&bad_cfg.to_string()).as_ptr(),
+            )));
+        }
+
+        // 4. Configure TwoWay mirror with 1 MiB cap and sync via C ABI.
+        let mirror_dir = node_dir.path().join("Crodef").join("MirrorPeer");
+        let cfg_json = serde_json::json!({
+            "device_id": peer_dev_str,
+            "local_dir": mirror_dir,
+            "remote_shares": [],
+            "mode": "two_way",
+            "max_file_size_mb": 1,
+            "enabled": true,
+            "auto_sync_interval_secs": 30
+        });
+        let cfg_res = take_json(crodef_configure_mirror(cstr(&cfg_json.to_string()).as_ptr()));
+        let cfg_data = assert_ok(&cfg_res);
+        assert_eq!(cfg_data["device_id"], peer_dev_str);
+        assert_eq!(cfg_data["device_name"], "MirrorPeer");
+        assert_eq!(cfg_data["mode"], "two_way");
+        assert_eq!(cfg_data["max_file_size_mb"], 1);
+        assert_eq!(cfg_data["enabled"], true);
+        assert_eq!(cfg_data["auto_sync_interval_secs"], 30);
+
+        let list_res = take_json(crodef_list_mirrors());
+        let list_arr = assert_ok(&list_res).as_array().unwrap();
+        assert_eq!(list_arr.len(), 1);
+
+        let state_res = take_json(crodef_get_state_json());
+        assert_eq!(
+            assert_ok(&state_res)["mirrors"].as_array().unwrap().len(),
+            1
+        );
+
+        // First sync: pulls hello.txt and locked.txt, skips 2 MiB oversized.bin.
+        let sync1 = take_json(crodef_sync_mirror_now(cstr(&peer_dev_str).as_ptr()));
+        let sync1_data = assert_ok(&sync1);
+        assert_eq!(sync1_data["skipped_oversized"], 1);
+        assert!(sync1_data["files_synced"].as_u64().unwrap() >= 2);
+        assert!(sync1_data["last_sync_unix"].as_u64().unwrap() > 0);
+        assert!(!sync1_data["touched_local_paths"].as_array().unwrap().is_empty());
+        assert_eq!(
+            std::fs::read(mirror_dir.join("Work").join("hello.txt")).unwrap(),
+            b"from-desktop"
+        );
+        assert_eq!(
+            std::fs::read(mirror_dir.join("Archive").join("locked.txt")).unwrap(),
+            b"immutable-ro"
+        );
+        assert!(!mirror_dir.join("Work").join("oversized.bin").exists());
+
+        // Second sync: push local file to RW share and verify RO push skips gracefully.
+        std::fs::write(mirror_dir.join("Work").join("from_phone.txt"), b"phone-upload").unwrap();
+        std::fs::write(mirror_dir.join("Archive").join("nope.txt"), b"ro-skip").unwrap();
+        let sync2 = take_json(crodef_sync_mirror_now(cstr(&peer_dev_str).as_ptr()));
+        let sync2_data = assert_ok(&sync2);
+        assert!(sync2_data["skipped_readonly"].as_u64().unwrap() >= 1);
+        assert_eq!(
+            std::fs::read(rw_share.join("from_phone.txt")).unwrap(),
+            b"phone-upload"
+        );
+        assert!(!ro_share.join("nope.txt").exists());
+
+        // 5. remove_mirror(..., false) removes config while keeping local files.
+        let rm_keep = take_json(crodef_remove_mirror(cstr(&peer_dev_str).as_ptr(), false));
+        assert_eq!(assert_ok(&rm_keep)["removed"], true);
+        assert!(assert_ok(&take_json(crodef_list_mirrors()))
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(mirror_dir.join("Work").join("hello.txt").exists());
+
+        // 6. remove_mirror(..., true) deletes local mirrored directory cleanly.
+        assert_ok(&take_json(crodef_configure_mirror(
+            cstr(&cfg_json.to_string()).as_ptr(),
+        )));
+        let rm_del = take_json(crodef_remove_mirror(cstr(&peer_dev_str).as_ptr(), true));
+        assert_eq!(assert_ok(&rm_del)["removed"], true);
+        assert!(!mirror_dir.exists());
+
+        // 7. revoke_device removes any active mirror while preserving local files.
+        assert_ok(&take_json(crodef_configure_mirror(
+            cstr(&cfg_json.to_string()).as_ptr(),
+        )));
+        assert_ok(&take_json(crodef_sync_mirror_now(cstr(&peer_dev_str).as_ptr())));
+        assert!(mirror_dir.join("Work").join("hello.txt").exists());
+        assert_eq!(
+            assert_ok(&take_json(crodef_revoke_device(
+                cstr(&peer_dev_str).as_ptr(),
+            )))["revoked"],
+            true
+        );
+        assert!(assert_ok(&take_json(crodef_list_mirrors()))
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(mirror_dir.join("Work").join("hello.txt").exists());
+
+        peer_server.shutdown();
         assert_ok(&take_json(crodef_shutdown()));
     }
 }

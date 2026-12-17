@@ -23,6 +23,19 @@ pub struct MountOptionsInput {
     pub webdav_port: Option<u16>,
     #[serde(default)]
     pub webdav_auth_required: Option<bool>,
+    #[serde(default)]
+    pub webdav_password: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WebDavHubInfo {
+    pub active: bool,
+    pub url: String,
+    pub port: u16,
+    pub auth_required: bool,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub mounted_devices: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -68,9 +81,9 @@ pub enum ActiveMount {
         mount: crodef_win_winfsp::WinFspMountHandle,
     },
     #[cfg(target_os = "android")]
-    AndroidWebDav {
+    AndroidWebDavHub {
         device_name: String,
-        mount: crodef_webdav::WebDavMountHandle,
+        peer_url: String,
     },
     #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
     #[allow(dead_code)]
@@ -95,6 +108,28 @@ pub fn webdav_mount_info(
         webdav_url: Some(mount.url().to_string()),
         webdav_username: mount.username().map(ToOwned::to_owned),
         webdav_password: mount.password().map(ToOwned::to_owned),
+    }
+}
+
+#[cfg(target_os = "android")]
+pub fn webdav_hub_mount_info(
+    device_id: &str,
+    device_name: &str,
+    peer_url: &str,
+    username: Option<String>,
+    password: Option<String>,
+    mounted: bool,
+) -> MountInfo {
+    MountInfo {
+        device_id: device_id.to_string(),
+        device_name: device_name.to_string(),
+        location: peer_url.to_string(),
+        mounted,
+        drive_letter: None,
+        mount_kind: Some("android_webdav".to_string()),
+        webdav_url: Some(peer_url.to_string()),
+        webdav_username: username,
+        webdav_password: password,
     }
 }
 
@@ -126,9 +161,10 @@ impl ActiveMount {
                 webdav_password: None,
             },
             #[cfg(target_os = "android")]
-            Self::AndroidWebDav { device_name, mount } => {
-                webdav_mount_info(device_id, device_name, mount)
-            }
+            Self::AndroidWebDavHub {
+                device_name,
+                peer_url,
+            } => webdav_hub_mount_info(device_id, device_name, peer_url, None, None, true),
             #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
             Self::Unsupported {
                 device_name,
@@ -154,7 +190,7 @@ impl ActiveMount {
             #[cfg(target_os = "windows")]
             Self::Windows { mount, .. } => mount.unmount(),
             #[cfg(target_os = "android")]
-            Self::AndroidWebDav { mount, .. } => mount.unmount().await,
+            Self::AndroidWebDavHub { .. } => Ok(()),
             #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "android")))]
             Self::Unsupported { .. } => Ok(()),
         }
@@ -169,10 +205,12 @@ pub async fn mount_peer_webdav(
     let webdav_opts = crodef_webdav::WebDavMountOptions {
         port: opts.webdav_port,
         auth_required: opts.webdav_auth_required.unwrap_or(true),
+        password: opts.webdav_password,
     };
     crodef_webdav::mount_webdav(client, device_name, webdav_opts).await
 }
 
+#[cfg(not(target_os = "android"))]
 pub async fn mount_peer(
     client: Arc<dyn RemoteFsClient>,
     device_name: &str,
@@ -222,15 +260,6 @@ pub async fn mount_peer(
         }
         let mount = crodef_win_winfsp::mount_network_drive(client, win_opts).await?;
         Ok(ActiveMount::Windows {
-            device_name: device_name.to_string(),
-            mount,
-        })
-    }
-
-    #[cfg(target_os = "android")]
-    {
-        let mount = mount_peer_webdav(client, device_name, opts).await?;
-        Ok(ActiveMount::AndroidWebDav {
             device_name: device_name.to_string(),
             mount,
         })

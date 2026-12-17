@@ -13,6 +13,11 @@ const PASSWORD_LEN: usize = 16;
 const ALPHANUMERIC_ALPHABET: &[u8; 62] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
 
+/// Generates a 16-character URL-safe alphanumeric CSPRNG password using `SysRng`.
+pub fn generate_webdav_password() -> String {
+    generate_alphanumeric_password(PASSWORD_LEN)
+}
+
 /// HTTP Basic authentication configuration for a mounted WebDAV server.
 #[derive(Clone)]
 pub(crate) struct WebDavAuth {
@@ -25,9 +30,9 @@ pub(crate) struct WebDavAuth {
 impl WebDavAuth {
     /// Builds a new authentication configuration.
     ///
-    /// When `auth_required` is `true`, generates username `"crodef"` and a 16-character
-    /// CSPRNG URL-safe alphanumeric password via the OS RNG (`SysRng`).
-    pub(crate) fn new(auth_required: bool) -> Self {
+    /// When `auth_required` is `true`, uses `supplied_password` if non-empty, otherwise generates
+    /// a 16-character CSPRNG URL-safe alphanumeric password via the OS RNG (`SysRng`).
+    pub(crate) fn with_password(auth_required: bool, supplied_password: Option<String>) -> Self {
         if !auth_required {
             return Self {
                 enabled: false,
@@ -38,7 +43,10 @@ impl WebDavAuth {
         }
 
         let username = DEFAULT_WEBDAV_USERNAME.to_string();
-        let password = generate_alphanumeric_password(PASSWORD_LEN);
+        let password = match supplied_password {
+            Some(p) if !p.is_empty() => p,
+            _ => generate_webdav_password(),
+        };
         let expected = format!("{username}:{password}");
 
         Self {
@@ -47,6 +55,15 @@ impl WebDavAuth {
             password: Some(password),
             expected_credentials: Some(expected),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn new(auth_required: bool) -> Self {
+        Self::with_password(auth_required, None)
+    }
+
+    pub(crate) fn is_enabled(&self) -> bool {
+        self.enabled
     }
 
     pub(crate) fn username(&self) -> Option<&str> {
@@ -175,8 +192,29 @@ mod tests {
     #[test]
     fn auth_disabled_allows_all_requests() {
         let auth = WebDavAuth::new(false);
+        assert!(!auth.is_enabled());
         assert_eq!(auth.username(), None);
         assert_eq!(auth.password(), None);
         assert!(auth.verify_header(None));
+    }
+
+    #[test]
+    fn supplied_password_is_used_when_non_empty() {
+        let auth = WebDavAuth::with_password(true, Some("CustomPass987654".into()));
+        assert!(auth.is_enabled());
+        assert_eq!(auth.username(), Some("crodef"));
+        assert_eq!(auth.password(), Some("CustomPass987654"));
+
+        let valid_token = STANDARD.encode("crodef:CustomPass987654");
+        assert!(auth.verify_header(Some(&format!("Basic {valid_token}"))));
+
+        let disabled = WebDavAuth::with_password(false, Some("IgnoredPass".into()));
+        assert!(!disabled.is_enabled());
+        assert_eq!(disabled.username(), None);
+        assert_eq!(disabled.password(), None);
+        assert!(disabled.verify_header(None));
+
+        let empty_fallback = WebDavAuth::with_password(true, Some(String::new()));
+        assert_eq!(empty_fallback.password().unwrap().len(), 16);
     }
 }

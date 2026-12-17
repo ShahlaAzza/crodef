@@ -259,6 +259,27 @@ class _UnavailableCrodefBackend extends CrodefBackend {
   Future<CrodefResult<DesktopEnvStatus>> desktopEnvStatus() => _missing();
 
   @override
+  Future<CrodefResult<MirrorStatus>> configureMirror(MirrorConfigInput config) =>
+      _missing();
+
+  @override
+  Future<CrodefResult<bool>> removeMirror(
+    String deviceId, {
+    bool deleteLocalFiles = false,
+  }) =>
+      _missing();
+
+  @override
+  Future<CrodefResult<MirrorStatus>> syncMirrorNow(String deviceId) =>
+      _missing();
+
+  @override
+  Future<CrodefResult<List<MirrorStatus>>> listMirrors() => _missing();
+
+  @override
+  Future<CrodefResult<WebDavHubInfo>> rotateWebdavPassword() => _missing();
+
+  @override
   Future<CrodefResult<VfsMetadata>> clientStat(String deviceId, String vpath) =>
       _missing();
 

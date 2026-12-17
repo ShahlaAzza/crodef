@@ -9,6 +9,7 @@ description = "Loopback HTTP/1.1 WebDAV server bridging Crodef RemoteFsClient se
 [dependencies]
 crodef-types.workspace = true
 tokio.workspace = true
+async-trait.workspace = true
 bytes.workspace = true
 base64.workspace = true
 rand.workspace = true

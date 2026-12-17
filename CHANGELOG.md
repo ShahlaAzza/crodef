@@ -4,6 +4,16 @@ All notable changes to Crodef are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [android-v0.1.5] - 2026-12-17
+
+### Added
+- **Persistent Android WebDAV Hub (`127.0.0.1:22448`):** Consolidated Android WebDAV mounts under a single stable localhost hub (`http://127.0.0.1:22448/` with per-peer `/<DeviceName>/` subfolders), persistent HTTP Basic credentials across restarts, live **Rotate Password** control in **Settings → Android Mounted Storage**, and **Copy Hub URL** / **Copy Device URL** actions on mounted device cards.
+- **Local Folder Mirror (`crodef-sync` for ZArchiver & OEM File Managers):** Added pure-Rust streaming folder mirror engine (`Pull Only` and `Two-Way Sync`, `100 MB` / `500 MB` / `Unlimited` size limits, read-only push skip accounting, and `.conflict-*` dual-edit preservation) syncing into `/storage/emulated/0/Crodef/<DeviceName>` with **Sync Now**, **Open Folder**, **Settings**, **Remove** (optional local file deletion), background auto-sync in `CrodefHostService`, and `MediaScannerConnection` indexing.
+- **Android Local-Only Picker Visibility:** Added `FLAG_LOCAL_ONLY` on `CrodefDocumentsProvider` roots so Android file pickers filtering for local-only providers surface Crodef mounts.
+
+### Changed
+- **Version & CI:** Bumped `app/pubspec.yaml` to `0.1.5+6` for seamless in-place upgrades over `v0.1.3`/`v0.1.4` and updated `.github/workflows/release-android.yml` (`rust-android`) to run `cargo test -p crodef-webdav -p crodef-sync -p crodef-ffi`.
+
 ## [android-v0.1.4] - 2026-12-17
 
 ### Added

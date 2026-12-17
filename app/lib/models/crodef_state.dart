@@ -30,6 +30,8 @@ class CrodefState {
     this.clientConnections = const [],
     this.activeSessions = const [],
     this.mounts = const [],
+    this.mirrors = const [],
+    this.webdavHub,
     this.androidHostBackend = 'saf',
   });
 
@@ -70,6 +72,10 @@ class CrodefState {
           ActiveSession.fromJson,
         ),
         mounts: jsonObjectList(json, 'mounts', MountInfo.fromJson),
+        mirrors: jsonObjectList(json, 'mirrors', MirrorStatus.fromJson),
+        webdavHub: json['webdav_hub'] == null
+            ? null
+            : WebDavHubInfo.fromJson(asJsonMap(json['webdav_hub'])),
         androidHostBackend: jsonString(json, 'android_host_backend', 'saf'),
       );
 
@@ -94,6 +100,8 @@ class CrodefState {
   final List<ClientConnection> clientConnections;
   final List<ActiveSession> activeSessions;
   final List<MountInfo> mounts;
+  final List<MirrorStatus> mirrors;
+  final WebDavHubInfo? webdavHub;
 
   /// `saf` (default) or `all_files`.
   final String androidHostBackend;
@@ -104,6 +112,13 @@ class CrodefState {
 
   MountInfo? mountFor(String deviceId) {
     for (final m in mounts) {
+      if (m.deviceId == deviceId) return m;
+    }
+    return null;
+  }
+
+  MirrorStatus? mirrorFor(String deviceId) {
+    for (final m in mirrors) {
       if (m.deviceId == deviceId) return m;
     }
     return null;
@@ -155,6 +170,9 @@ class CrodefState {
     List<DiscoveredPeer>? discoveredPeers,
     List<PendingSasPrompt>? pendingSas,
     List<MountInfo>? mounts,
+    List<MirrorStatus>? mirrors,
+    WebDavHubInfo? webdavHub,
+    bool clearWebdavHub = false,
     List<String>? connectedDevices,
     List<ActiveSession>? activeSessions,
     String? androidHostBackend,
@@ -184,6 +202,8 @@ class CrodefState {
         clientConnections: clientConnections,
         activeSessions: activeSessions ?? this.activeSessions,
         mounts: mounts ?? this.mounts,
+        mirrors: mirrors ?? this.mirrors,
+        webdavHub: clearWebdavHub ? null : (webdavHub ?? this.webdavHub),
         androidHostBackend: androidHostBackend ?? this.androidHostBackend,
       );
 }

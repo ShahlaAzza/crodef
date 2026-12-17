@@ -11,5 +11,6 @@ pub mod node;
 pub mod saf;
 
 pub use ffi::*;
+pub use mounts::WebDavHubInfo;
 pub use node::{CrodefNode, InitConfig, NodeSettings, NodeStateSnapshot};
 pub use saf::{SafBackendAdapter, SafBridgeDispatcher};

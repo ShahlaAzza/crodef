@@ -812,6 +812,139 @@ class CrodefController extends ChangeNotifier {
         return true;
       });
 
+  /// Configures or updates a local folder mirror on Android (for ZArchiver / OEM file apps).
+  Future<MirrorStatus?> configureAndroidMirror(
+    TrustedDevice device, {
+    required MirrorMode mode,
+    required int maxFileSizeMb,
+    List<String> remoteShares = const [],
+    bool enabled = true,
+    int autoSyncIntervalSecs = 30,
+  }) async {
+    MirrorStatus? status;
+    await _runBusy(() async {
+      final existing = _state?.mirrorFor(device.id);
+      var localDir = existing?.localDir ?? '';
+      if (localDir.isEmpty) {
+        final root = await platform.getDefaultMirrorRoot();
+        if (root == null || root.trim().isEmpty) {
+          _errorMessage = 'Could not determine Android mirror storage folder';
+          return false;
+        }
+        final trimmedRoot = root.trim().replaceAll(RegExp(r'[/\\]+$'), '');
+        localDir = '$trimmedRoot/${sanitizeMountName(device.name)}';
+      }
+      final res = await backend.configureMirror(
+        MirrorConfigInput(
+          deviceId: device.id,
+          localDir: localDir,
+          remoteShares: remoteShares,
+          mode: mode,
+          maxFileSizeMb: maxFileSizeMb,
+          enabled: enabled,
+          autoSyncIntervalSecs: autoSyncIntervalSecs,
+        ),
+      );
+      if (!res.isOk) {
+        _errorMessage = res.errorOrNull?.message;
+        return false;
+      }
+      status = res.dataOrNull;
+      await refreshState(silent: true);
+      await _notifyAndroidMountsChangedIfNeeded();
+      _statusMessage = enabled
+          ? 'Local mirror enabled at ${status!.localDir}'
+          : 'Local mirror updated (paused)';
+      return true;
+    });
+    return status;
+  }
+
+  /// Runs an immediate local folder mirror sync and triggers MediaScanner on Android.
+  Future<MirrorStatus?> syncMirrorNow(String deviceId) async {
+    MirrorStatus? report;
+    await _runBusy(() async {
+      final res = await backend.syncMirrorNow(deviceId);
+      if (!res.isOk) {
+        _errorMessage = res.errorOrNull?.message;
+        return false;
+      }
+      report = res.dataOrNull!;
+      if (platform.isAndroid && report!.touchedLocalPaths.isNotEmpty) {
+        try {
+          await platform.scanLocalMirror(report!.touchedLocalPaths);
+        } catch (_) {
+          // Best-effort MediaScanner notification.
+        }
+      }
+      await refreshState(silent: true);
+      final filesLabel = report!.filesSynced == 1 ? 'file' : 'files';
+      final conflictSuffix = report!.conflicts > 0
+          ? ' • ${report!.conflicts} conflict${report!.conflicts == 1 ? '' : 's'} preserved'
+          : '';
+      _statusMessage =
+          'Synced ${report!.filesSynced} $filesLabel (${formatBytes(report!.bytesSynced)})$conflictSuffix';
+      return true;
+    });
+    return report;
+  }
+
+  /// Removes a configured local folder mirror (optionally deleting local files).
+  Future<bool> removeMirror(
+    String deviceId, {
+    bool deleteLocalFiles = false,
+  }) =>
+      _runBusy(() async {
+        final res = await backend.removeMirror(
+          deviceId,
+          deleteLocalFiles: deleteLocalFiles,
+        );
+        if (!res.isOk) {
+          _errorMessage = res.errorOrNull?.message;
+          return false;
+        }
+        await refreshState(silent: true);
+        await _notifyAndroidMountsChangedIfNeeded();
+        _statusMessage = deleteLocalFiles
+            ? 'Local mirror and mirrored files removed'
+            : 'Local mirror removed';
+        return true;
+      });
+
+  /// Opens a locally mirrored folder in ZArchiver / OEM file managers.
+  Future<bool> openLocalMirror(MirrorStatus mirror) async {
+    if (mirror.localDir.isEmpty) return false;
+    try {
+      final ok = await platform.openLocalMirrorFolder(mirror.localDir);
+      if (!ok) {
+        _errorMessage = 'Could not open local folder ${mirror.localDir}';
+        _notify();
+      }
+      return ok;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _notify();
+      return false;
+    }
+  }
+
+  /// Rotates the persistent Android localhost WebDAV Hub password immediately.
+  Future<WebDavHubInfo?> rotateWebdavPassword() async {
+    WebDavHubInfo? hub;
+    await _runBusy(() async {
+      final res = await backend.rotateWebdavPassword();
+      if (!res.isOk) {
+        _errorMessage = res.errorOrNull?.message;
+        return false;
+      }
+      hub = res.dataOrNull;
+      await refreshState(silent: true);
+      _statusMessage = 'WebDAV Hub password rotated';
+      return true;
+    });
+    return hub;
+  }
+
   /// Opens [device] in the OS native file explorer (auto-mounting if needed).
   Future<bool> openDeviceFiles(TrustedDevice device) => _runBusy(() async {
         String? location = _state?.mountFor(device.id)?.location;

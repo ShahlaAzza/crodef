@@ -303,6 +303,11 @@ pub(crate) fn is_root_or_share_mount(vpath: &str) -> bool {
     vpath == "/" || vpath.trim_start_matches('/').find('/').is_none()
 }
 
+/// Returns the number of normalized segments in `vpath` (`0` for `/`, `1` for `/A`, `2` for `/A/B`).
+pub(crate) fn path_segment_count(vpath: &str) -> usize {
+    vpath.split('/').filter(|s| !s.is_empty()).count()
+}
+
 /// Returns `true` if `candidate` is strictly inside `ancestor` (`ancestor/...`).
 pub(crate) fn is_strict_descendant(candidate: &str, ancestor: &str) -> bool {
     if ancestor == "/" {

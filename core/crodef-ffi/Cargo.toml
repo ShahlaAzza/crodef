@@ -16,6 +16,7 @@ crodef-vfs.workspace = true
 crodef-protocol.workspace = true
 crodef-client.workspace = true
 crodef-webdav.workspace = true
+crodef-sync.workspace = true
 crodef-linux-fuse.workspace = true
 crodef-win-winfsp.workspace = true
 tokio.workspace = true

@@ -202,6 +202,97 @@ void main() {
         'webdav_auth_required': false,
       });
     });
+
+    test('parses WebDavHubInfo, MirrorConfigInput, MirrorStatus, and backwards-compatible CrodefState', () {
+      const hubJson = {
+        'active': true,
+        'url': 'http://127.0.0.1:22448/',
+        'port': 22448,
+        'auth_required': true,
+        'username': 'crodef',
+        'password': 's@fe/pass:1',
+        'mounted_devices': ['dev-1'],
+      };
+      final hub = WebDavHubInfo.fromJson(hubJson);
+      expect(hub.active, isTrue);
+      expect(hub.url, 'http://127.0.0.1:22448/');
+      expect(hub.port, 22448);
+      expect(hub.mountedDevices, ['dev-1']);
+      expect(
+        hub.authenticatedUrl,
+        'http://crodef:s%40fe%2Fpass%3A1@127.0.0.1:22448/',
+      );
+
+      const cfg = MirrorConfigInput(
+        deviceId: 'dev-1',
+        localDir: '/storage/emulated/0/Crodef/ThinkPad',
+        remoteShares: ['Docs'],
+        mode: MirrorMode.twoWay,
+        maxFileSizeMb: 500,
+        enabled: true,
+        autoSyncIntervalSecs: 45,
+      );
+      expect(cfg.toJson(), {
+        'device_id': 'dev-1',
+        'local_dir': '/storage/emulated/0/Crodef/ThinkPad',
+        'remote_shares': ['Docs'],
+        'mode': 'two_way',
+        'max_file_size_mb': 500,
+        'enabled': true,
+        'auto_sync_interval_secs': 45,
+      });
+
+      final state = CrodefState.fromJson({
+        'device_id': 'node-1',
+        'fingerprint': 'AAAA',
+        'device_name': 'Phone',
+        'os': 'android',
+        'webdav_hub': hubJson,
+        'mirrors': [
+          {
+            'device_id': 'dev-1',
+            'device_name': 'ThinkPad',
+            'local_dir': '/storage/emulated/0/Crodef/ThinkPad',
+            'remote_shares': ['Docs'],
+            'mode': 'two_way',
+            'max_file_size_mb': 500,
+            'enabled': true,
+            'auto_sync_interval_secs': 45,
+            'syncing': false,
+            'last_sync_unix': 1700001234,
+            'files_synced': 5,
+            'bytes_synced': 4096,
+            'skipped_oversized': 1,
+            'skipped_readonly': 2,
+            'conflicts': 1,
+            'last_error': null,
+            'touched_local_paths': ['/storage/emulated/0/Crodef/ThinkPad/a.txt'],
+          },
+        ],
+      });
+      expect(state.webdavHub?.port, 22448);
+      final mirror = state.mirrorFor('dev-1');
+      expect(mirror, isNotNull);
+      expect(mirror!.mode, MirrorMode.twoWay);
+      expect(mirror.filesSynced, 5);
+      expect(mirror.skippedOversized, 1);
+      expect(mirror.skippedReadonly, 2);
+      expect(mirror.conflicts, 1);
+      expect(
+        mirror.touchedLocalPaths,
+        ['/storage/emulated/0/Crodef/ThinkPad/a.txt'],
+      );
+      expect(state.mirrorFor('missing'), isNull);
+
+      final legacy = CrodefState.fromJson(const {
+        'device_id': 'node-1',
+        'fingerprint': 'AAAA',
+        'device_name': 'Phone',
+        'os': 'android',
+      });
+      expect(legacy.mirrors, isEmpty);
+      expect(legacy.webdavHub, isNull);
+    });
   });
 
   group('PlatformBridge & Android MethodChannel', () {
@@ -354,6 +445,56 @@ void main() {
       expect(calls[3].arguments, {
         'deviceId': 'dev-1',
         'deviceName': 'ThinkPad',
+      });
+    });
+
+    test('AndroidPlatformBridge invokes mirror root, openLocalMirrorFolder, and scanLocalMirror channels', () async {
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel(AndroidPlatformBridge.channelName);
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'getDefaultMirrorRoot':
+            return '/storage/emulated/0/Crodef';
+          case 'openLocalMirrorFolder':
+          case 'scanLocalMirror':
+            return true;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final bridge = AndroidPlatformBridge();
+      expect(
+        await bridge.getDefaultMirrorRoot(),
+        '/storage/emulated/0/Crodef',
+      );
+      expect(
+        await bridge.openLocalMirrorFolder('/storage/emulated/0/Crodef/ThinkPad'),
+        isTrue,
+      );
+      expect(
+        await bridge.scanLocalMirror([
+          '/storage/emulated/0/Crodef/ThinkPad/Docs/file.txt',
+        ]),
+        isTrue,
+      );
+
+      expect(calls.map((c) => c.method), [
+        'getDefaultMirrorRoot',
+        'openLocalMirrorFolder',
+        'scanLocalMirror',
+      ]);
+      expect(
+        calls[1].arguments,
+        {'path': '/storage/emulated/0/Crodef/ThinkPad'},
+      );
+      expect(calls[2].arguments, {
+        'paths': ['/storage/emulated/0/Crodef/ThinkPad/Docs/file.txt'],
       });
     });
 
@@ -831,7 +972,7 @@ void main() {
       final winDev = controller.state!.activeTrustedDevices[1];
       expect(await controller.openDeviceFiles(winDev), isTrue);
       expect(platform.notifyMountsChangedCalls, [1, 2, 1, 2]);
-      expect(platform.openedTargets, ['http://127.0.0.1:42440/']);
+      expect(platform.openedTargets, ['http://127.0.0.1:22448/GamingPC/']);
 
       // Pin shortcut calls platform bridge.
       expect(await controller.pinDeviceShortcut(winDev), isTrue);
@@ -840,6 +981,76 @@ void main() {
       // Revoke unmounts and notifies Android layer.
       expect(await controller.revokeDevice('dev-pc-1'), isTrue);
       expect(platform.notifyMountsChangedCalls, [1, 2, 1, 2, 1]);
+    });
+
+    test('CrodefController manages Android local mirrors, MediaScanner, and WebDAV password rotation', () async {
+      final initialState = CrodefState(
+        deviceId: 'dev-android-1',
+        fingerprint: 'AAAA-BBBB-CCCC-DDDD',
+        deviceName: 'Pixel-9',
+        os: OsType.android,
+        hostRunning: false,
+        connectedDevices: const ['dev-pc-1'],
+        trustedDevices: const [
+          TrustedDevice(
+            id: 'dev-pc-1',
+            name: 'Workstation',
+            os: OsType.linux,
+            fingerprint: '1111-2222-3333-4444',
+          ),
+        ],
+      );
+      final backend = FakeCrodefBackend(initialState: initialState);
+      final platform = FakePlatformBridge(
+        simulatedPlatform: CrodefPlatform.android,
+      );
+      final controller = CrodefController(
+        backend: backend,
+        platform: platform,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize(startPolling: false);
+
+      final dev = controller.state!.activeTrustedDevices.single;
+      final configured = await controller.configureAndroidMirror(
+        dev,
+        mode: MirrorMode.twoWay,
+        maxFileSizeMb: 500,
+      );
+      expect(configured, isNotNull);
+      expect(platform.getDefaultMirrorRootCalls, 1);
+      expect(
+        configured!.localDir,
+        '/storage/emulated/0/Crodef/Workstation',
+      );
+      expect(configured.mode, MirrorMode.twoWay);
+      expect(configured.maxFileSizeMb, 500);
+      expect(platform.notifyMountsChangedCalls, [0]);
+
+      final synced = await controller.syncMirrorNow(dev.id);
+      expect(synced?.filesSynced, 2);
+      expect(platform.scanLocalMirrorCalls, [
+        ['/storage/emulated/0/Crodef/Workstation/notes.txt'],
+      ]);
+
+      expect(await controller.openLocalMirror(synced!), isTrue);
+      expect(
+        platform.openedLocalMirrorFolders,
+        ['/storage/emulated/0/Crodef/Workstation'],
+      );
+
+      final rotated = await controller.rotateWebdavPassword();
+      expect(rotated?.password, 'rotatedpass_1');
+      expect(controller.state?.webdavHub?.password, 'rotatedpass_1');
+
+      expect(
+        await controller.removeMirror(dev.id, deleteLocalFiles: true),
+        isTrue,
+      );
+      expect(backend.removeMirrorCalls, [('dev-pc-1', true)]);
+      expect(controller.state?.mirrorFor(dev.id), isNull);
+      expect(platform.notifyMountsChangedCalls, [0, 0]);
     });
   });
 }

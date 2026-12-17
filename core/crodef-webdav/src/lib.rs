@@ -2,8 +2,8 @@
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock as StdRwLock};
 
 use crodef_types::{CrodefError, RemoteFsClient, Result};
 use tokio::net::TcpListener;
@@ -14,23 +14,34 @@ use tracing::{debug, warn};
 mod auth;
 mod dav;
 mod http;
+mod hub;
 mod path;
 mod xml;
 
 use crate::auth::WebDavAuth;
 use crate::dav::{LockManager, ServerState, handle_connection};
 
+pub use crate::auth::generate_webdav_password;
+pub use crate::hub::{
+    DEFAULT_WEBDAV_HUB_PORT, HubRouterFs, WebDavHub, WebDavHubOptions, WebDavPeerMount,
+    start_webdav_hub,
+};
+
 /// Configuration options for mounting a remote Crodef peer as a local HTTP/1.1 WebDAV server.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WebDavMountOptions {
     /// Optional preferred loopback TCP port (`127.0.0.1:<port>`).
     ///
     /// When `None` or `Some(0)`, an ephemeral loopback port (`127.0.0.1:0`) is selected.
     /// If a requested non-zero port is busy, mounting falls back to `127.0.0.1:0`.
     pub port: Option<u16>,
-    /// Whether HTTP Basic Authentication (`crodef` + 16-char CSPRNG password) is enforced on
+    /// Whether HTTP Basic Authentication (`crodef` + password) is enforced on
     /// every request (`401 Unauthorized` on missing/invalid credentials). Defaults to `true`.
     pub auth_required: bool,
+    /// Optional supplied HTTP Basic password used when `auth_required` is `true`.
+    ///
+    /// When `None`, a 16-character URL-safe alphanumeric CSPRNG password is generated.
+    pub password: Option<String>,
 }
 
 impl Default for WebDavMountOptions {
@@ -38,6 +49,7 @@ impl Default for WebDavMountOptions {
         Self {
             port: None,
             auth_required: true,
+            password: None,
         }
     }
 }
@@ -84,7 +96,7 @@ impl WebDavMountHandle {
         self.username.as_deref()
     }
 
-    /// Returns the generated 16-character alphanumeric password when `auth_required` is `true`.
+    /// Returns the active 16-character / supplied password when `auth_required` is `true`.
     pub fn password(&self) -> Option<&str> {
         self.password.as_deref()
     }
@@ -135,7 +147,7 @@ pub async fn mount_webdav(
 
     let port = local_addr.port();
     let url = format!("http://127.0.0.1:{port}/");
-    let auth = WebDavAuth::new(opts.auth_required);
+    let auth = WebDavAuth::with_password(opts.auth_required, opts.password);
     let username = auth.username().map(ToOwned::to_owned);
     let password = auth.password().map(ToOwned::to_owned);
 
@@ -149,8 +161,9 @@ pub async fn mount_webdav(
         client,
         device_name: display_device,
         port,
-        auth,
-        locks: LockManager::default(),
+        auth: Arc::new(StdRwLock::new(auth)),
+        locks: Arc::new(LockManager::default()),
+        is_hub: false,
     });
 
     let mounted = Arc::new(AtomicBool::new(true));
@@ -174,7 +187,7 @@ pub async fn mount_webdav(
     })
 }
 
-async fn bind_loopback(requested_port: Option<u16>) -> Result<TcpListener> {
+pub(crate) async fn bind_loopback(requested_port: Option<u16>) -> Result<TcpListener> {
     let ephemeral = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
     match requested_port {
         Some(port) if port > 0 => {
@@ -199,7 +212,7 @@ async fn bind_loopback(requested_port: Option<u16>) -> Result<TcpListener> {
     }
 }
 
-async fn run_accept_loop(
+pub(crate) async fn run_accept_loop(
     listener: TcpListener,
     state: Arc<ServerState>,
     mut shutdown_rx: watch::Receiver<bool>,
@@ -252,6 +265,7 @@ mod tests {
         let opts = WebDavMountOptions::default();
         assert_eq!(opts.port, None);
         assert!(opts.auth_required);
+        assert_eq!(opts.password, None);
     }
 
     #[test]

@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 use std::time::{Duration, Instant};
 
 use crodef_types::{CrodefError, RemoteFsClient, VfsMetadata, VfsNodeKind};
@@ -7,7 +7,7 @@ use rand::rand_core::{TryRng, UnwrapErr};
 use rand::rngs::SysRng;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, watch};
+use tokio::sync::watch;
 use tracing::debug;
 
 use crate::auth::WebDavAuth;
@@ -19,6 +19,7 @@ use crate::http::{
 use crate::path::{
     PathError, decode_destination_header, decode_request_path, display_name,
     is_root_or_share_mount, is_strict_descendant, join_virtual_path, parent_virtual_path,
+    path_segment_count,
 };
 use crate::xml::{
     DavResource, compute_etag, extract_lock_owner, format_http_date, guess_mime_type,
@@ -43,11 +44,11 @@ struct LockEntry {
 
 #[derive(Debug, Default)]
 pub(crate) struct LockManager {
-    locks: Mutex<HashMap<String, LockEntry>>,
+    locks: StdMutex<HashMap<String, LockEntry>>,
 }
 
 impl LockManager {
-    async fn acquire(
+    fn acquire(
         &self,
         path: String,
         owner_xml: String,
@@ -63,14 +64,14 @@ impl LockManager {
             timeout_secs,
             expires_at: Instant::now() + Duration::from_secs(timeout_secs),
         };
-        let mut guard = self.locks.lock().await;
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         purge_expired_locks(&mut guard);
         guard.insert(token, entry.clone());
         entry
     }
 
-    async fn refresh(&self, token: &str, timeout_secs: u64) -> Option<LockEntry> {
-        let mut guard = self.locks.lock().await;
+    fn refresh(&self, token: &str, timeout_secs: u64) -> Option<LockEntry> {
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         purge_expired_locks(&mut guard);
         let entry = guard.get_mut(token)?;
         entry.timeout_secs = timeout_secs;
@@ -78,14 +79,14 @@ impl LockManager {
         Some(entry.clone())
     }
 
-    async fn release(&self, token: &str) -> bool {
-        let mut guard = self.locks.lock().await;
+    fn release(&self, token: &str) -> bool {
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         purge_expired_locks(&mut guard);
         guard.remove(token).is_some()
     }
 
-    async fn remove_subtree(&self, path: &str) {
-        let mut guard = self.locks.lock().await;
+    pub(crate) fn remove_subtree(&self, path: &str) {
+        let mut guard = self.locks.lock().unwrap_or_else(|e| e.into_inner());
         guard.retain(|_, entry| entry.path != path && !is_strict_descendant(&entry.path, path));
     }
 }
@@ -112,8 +113,9 @@ pub(crate) struct ServerState {
     pub(crate) client: Arc<dyn RemoteFsClient>,
     pub(crate) device_name: String,
     pub(crate) port: u16,
-    pub(crate) auth: WebDavAuth,
-    pub(crate) locks: LockManager,
+    pub(crate) auth: Arc<StdRwLock<WebDavAuth>>,
+    pub(crate) locks: Arc<LockManager>,
+    pub(crate) is_hub: bool,
 }
 
 enum DavError {
@@ -272,7 +274,11 @@ where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    if !state.auth.verify_header(head.header("authorization")) {
+    let authorized = {
+        let guard = state.auth.read().unwrap_or_else(|e| e.into_inner());
+        guard.verify_header(head.header("authorization"))
+    };
+    if !authorized {
         return Err(DavError::Http {
             status: 401,
             reason: "Unauthorized",
@@ -800,14 +806,31 @@ where
         return Err(DavError::forbidden(b"Target is read-only"));
     }
 
-    delete_recursive(&state.client, vpath, meta.kind)
+    delete_target_safe(state, vpath, meta.kind)
         .await
         .map_err(|e| DavError::from_crodef(&e))?;
-    state.locks.remove_subtree(vpath).await;
+    state.locks.remove_subtree(vpath);
 
     let keep_alive = head.keep_alive && !head.has_unread_body();
     write_response(writer, 204, "No Content", &[], b"", keep_alive, false).await?;
     Ok(())
+}
+
+async fn delete_target_safe(
+    state: &ServerState,
+    vpath: &str,
+    kind: VfsNodeKind,
+) -> crodef_types::Result<()> {
+    if state.is_hub && path_segment_count(vpath) == 2 && kind == VfsNodeKind::Directory {
+        // On Crodef peers, `/<Peer>/<Share>` directories are immutable share mount points;
+        // probe rmdir first so we reject immediately without deleting share contents.
+        match state.client.rmdir(vpath).await {
+            Ok(()) => return Ok(()),
+            Err(CrodefError::DirectoryNotEmpty(_)) => {}
+            Err(err) => return Err(err),
+        }
+    }
+    delete_recursive(&state.client, vpath, kind).await
 }
 
 async fn delete_recursive(
@@ -930,7 +953,7 @@ where
             if let Some(existing) = dest_existing {
                 if existing.kind == VfsNodeKind::Directory || src_meta.kind == VfsNodeKind::Directory
                 {
-                    delete_recursive(&state.client, &dest_vpath, existing.kind)
+                    delete_target_safe(state, &dest_vpath, existing.kind)
                         .await
                         .map_err(|e| DavError::from_crodef(&e))?;
                 }
@@ -947,7 +970,7 @@ where
             | CrodefError::NotADirectory(_),
         ) if overwrite => {
             if let Some(existing) = dest_existing {
-                match delete_recursive(&state.client, &dest_vpath, existing.kind).await {
+                match delete_target_safe(state, &dest_vpath, existing.kind).await {
                     Ok(()) => state.client.rename(src_vpath, &dest_vpath).await,
                     Err(e) => Err(e),
                 }
@@ -965,7 +988,7 @@ where
         _ => DavError::from_crodef(&err),
     })?;
 
-    state.locks.remove_subtree(src_vpath).await;
+    state.locks.remove_subtree(src_vpath);
     let (status, reason) = if dest_existed {
         (204, "No Content")
     } else {
@@ -1007,7 +1030,7 @@ where
 
     if let Some(existing) = dest_existing {
         if existing.kind == VfsNodeKind::Directory || src_meta.kind == VfsNodeKind::Directory {
-            delete_recursive(&state.client, &dest_vpath, existing.kind)
+            delete_target_safe(state, &dest_vpath, existing.kind)
                 .await
                 .map_err(|e| DavError::from_crodef(&e))?;
         }
@@ -1163,7 +1186,7 @@ where
     if body.iter().all(|b| b.is_ascii_whitespace()) {
         if let Some(if_hdr) = head.header("if") {
             if let Some(token) = extract_lock_token_from_header(if_hdr) {
-                if let Some(refreshed) = state.locks.refresh(&token, timeout_secs).await {
+                if let Some(refreshed) = state.locks.refresh(&token, timeout_secs) {
                     return send_lock_ok(writer, &refreshed, head.keep_alive).await;
                 }
             }
@@ -1191,8 +1214,7 @@ where
     let owner_xml = extract_lock_owner(&body);
     let entry = state
         .locks
-        .acquire(vpath.to_string(), owner_xml, depth, timeout_secs)
-        .await;
+        .acquire(vpath.to_string(), owner_xml, depth, timeout_secs);
 
     send_lock_ok(writer, &entry, head.keep_alive).await
 }
@@ -1242,7 +1264,7 @@ where
         return Err(DavError::bad_request(b"Invalid Lock-Token header"));
     }
 
-    if !state.locks.release(token).await {
+    if !state.locks.release(token) {
         return Err(DavError::conflict(b"Lock token not found"));
     }
 

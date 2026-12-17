@@ -170,6 +170,30 @@ class CrodefDocumentsProvider : DocumentsProvider() {
                 }
             }
         }
+        val onlineDeviceIds = HashSet<String>()
+        val discoveredPeers = data.optJSONArray("discovered_peers") ?: JSONArray()
+        for (i in 0 until discoveredPeers.length()) {
+            val peer = discoveredPeers.optJSONObject(i) ?: continue
+            val devId = peer.optString("device_id")
+            if (devId.isNotEmpty()) {
+                onlineDeviceIds.add(devId)
+            }
+        }
+        val connectedDevices = data.optJSONArray("connected_devices") ?: JSONArray()
+        for (i in 0 until connectedDevices.length()) {
+            val devId = connectedDevices.optString(i)
+            if (devId.isNotEmpty()) {
+                onlineDeviceIds.add(devId)
+            }
+        }
+        val clientConnections = data.optJSONArray("client_connections") ?: JSONArray()
+        for (i in 0 until clientConnections.length()) {
+            val conn = clientConnections.optJSONObject(i) ?: continue
+            val devId = conn.optString("device_id")
+            if (devId.isNotEmpty() && conn.optString("state").equals("connected", ignoreCase = true)) {
+                onlineDeviceIds.add(devId)
+            }
+        }
         val onlyShowMounted = CrodefMountPrefs.isOnlyShowMounted(ctx)
 
         for (i in 0 until devices.length()) {
@@ -180,6 +204,7 @@ class CrodefDocumentsProvider : DocumentsProvider() {
             val deviceId = dev.optString("id")
             if (deviceId.isEmpty()) continue
             val isMounted = mountedDeviceIds.contains(deviceId)
+            val isOnline = onlineDeviceIds.contains(deviceId)
             if (onlyShowMounted && !isMounted) {
                 continue
             }
@@ -189,14 +214,16 @@ class CrodefDocumentsProvider : DocumentsProvider() {
             val baseSummary = if (fp.isNotEmpty()) "$os \u2022 $fp" else os
             val summary = if (isMounted) "Mounted \u2022 $baseSummary" else baseSummary
 
+            var rootFlags = DocumentsContract.Root.FLAG_SUPPORTS_CREATE or
+                DocumentsContract.Root.FLAG_SUPPORTS_IS_CHILD
+            if (isMounted || isOnline) {
+                rootFlags = rootFlags or DocumentsContract.Root.FLAG_LOCAL_ONLY
+            }
+
             result.newRow().apply {
                 add(DocumentsContract.Root.COLUMN_ROOT_ID, deviceId)
                 add(DocumentsContract.Root.COLUMN_MIME_TYPES, "*/*")
-                add(
-                    DocumentsContract.Root.COLUMN_FLAGS,
-                    DocumentsContract.Root.FLAG_SUPPORTS_CREATE or
-                        DocumentsContract.Root.FLAG_SUPPORTS_IS_CHILD
-                )
+                add(DocumentsContract.Root.COLUMN_FLAGS, rootFlags)
                 add(DocumentsContract.Root.COLUMN_ICON, R.mipmap.ic_launcher)
                 add(DocumentsContract.Root.COLUMN_TITLE, name)
                 add(DocumentsContract.Root.COLUMN_SUMMARY, summary)
