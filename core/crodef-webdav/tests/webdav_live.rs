@@ -54,7 +54,9 @@ async fn setup_live_rig() -> LiveTestRig {
     fs::create_dir_all(&outside_dir).unwrap();
 
     fs::write(rw_dir.join("hello.txt"), b"hello from crodef webdav").unwrap();
-    fs::write(rw_dir.join("a&b <1>.txt"), b"xml-escaped").unwrap();
+    fs::write(rw_dir.join("a&b '1'.txt"), b"xml-escaped").unwrap();
+    #[cfg(unix)]
+    fs::write(rw_dir.join("a&b <1>.txt"), b"xml-escaped-unix").unwrap();
     fs::write(rw_dir.join("overwrite.txt"), b"initial_much_longer_payload").unwrap();
 
     // Multi-chunk (> 256 KiB) deterministic payload for Range & streaming tests.
@@ -388,8 +390,13 @@ async fn live_webdav_full_rfc4918_crud_range_auth_and_security() {
     assert_eq!(pf_rw_1.status, 207);
     let pf_rw_xml = pf_rw_1.body_str();
     assert!(pf_rw_xml.contains("<D:href>/rw/hello.txt</D:href>"));
-    assert!(pf_rw_xml.contains("<D:href>/rw/a%26b%20%3C1%3E.txt</D:href>"));
-    assert!(pf_rw_xml.contains("<D:displayname>a&amp;b &lt;1&gt;.txt</D:displayname>"));
+    assert!(pf_rw_xml.contains("<D:href>/rw/a%26b%20%271%27.txt</D:href>"));
+    assert!(pf_rw_xml.contains("<D:displayname>a&amp;b &apos;1&apos;.txt</D:displayname>"));
+    #[cfg(unix)]
+    {
+        assert!(pf_rw_xml.contains("<D:href>/rw/a%26b%20%3C1%3E.txt</D:href>"));
+        assert!(pf_rw_xml.contains("<D:displayname>a&amp;b &lt;1&gt;.txt</D:displayname>"));
+    }
     assert!(pf_rw_xml.contains("<D:getcontentlength>24</D:getcontentlength>"));
     assert!(pf_rw_xml.contains("GMT</D:getlastmodified>"));
     assert!(pf_rw_xml.contains("<D:getcontenttype>text/plain; charset=utf-8</D:getcontenttype>"));
