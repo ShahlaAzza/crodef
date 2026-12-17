@@ -2,13 +2,19 @@ package dev.crodef.app
 
 import android.app.Activity
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Bundle
 import android.provider.DocumentsContract
+import android.widget.Toast
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
+import org.json.JSONObject
+import java.util.concurrent.Executors
 
 /**
  * Main Flutter entrypoint exposing Android platform capabilities over `MethodChannel("dev.crodef.app/android")`.
@@ -18,9 +24,12 @@ class MainActivity : FlutterActivity() {
     private var nsdHelper: CrodefNsdHelper? = null
     private var pendingSafResult: MethodChannel.Result? = null
     private var pendingAllFilesResult: MethodChannel.Result? = null
+    private val shortcutExecutor = Executors.newSingleThreadExecutor()
 
     companion object {
         const val CHANNEL = "dev.crodef.app/android"
+        const val ACTION_OPEN_MOUNTED_DEVICE = "dev.crodef.app.action.OPEN_MOUNTED_DEVICE"
+        const val EXTRA_DEVICE_ID = "device_id"
         private const val REQ_PICK_SAF_TREE = 4101
         private const val REQ_ALL_FILES_ACCESS = 4102
     }
@@ -28,6 +37,15 @@ class MainActivity : FlutterActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         CrodefNativeBridge.ensureInitialized(this)
+        if (savedInstanceState == null) {
+            handleShortcutIntent(intent)
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleShortcutIntent(intent)
     }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
@@ -136,6 +154,42 @@ class MainActivity : FlutterActivity() {
                 result.success(true)
             }
 
+            "notifyMountsChanged" -> {
+                CrodefNativeBridge.ensureInitialized(this)
+                val count = call.argument<Number>("mountedCount")?.toInt()?.coerceAtLeast(0)
+                    ?: CrodefNativeBridge.activeMountCount()
+                CrodefNativeBridge.notifyRootsChanged(this)
+                CrodefMountTileService.requestListeningState(this)
+                CrodefHostService.syncMounts(this, count)
+                result.success(true)
+            }
+
+            "getAndroidMountPrefs" -> {
+                result.success(CrodefMountPrefs.toMap(this))
+            }
+
+            "setAndroidMountPrefs" -> {
+                call.argument<Boolean>("onlyShowMounted")?.let {
+                    CrodefMountPrefs.setOnlyShowMounted(this, it)
+                }
+                call.argument<Boolean>("webdavAuthRequired")?.let {
+                    CrodefMountPrefs.setWebdavAuthRequired(this, it)
+                }
+                CrodefNativeBridge.notifyRootsChanged(this)
+                result.success(CrodefMountPrefs.toMap(this))
+            }
+
+            "pinDeviceShortcut" -> {
+                val deviceId = call.argument<String>("deviceId")?.trim().orEmpty()
+                val deviceName = call.argument<String>("deviceName")?.trim().orEmpty()
+                    .ifEmpty { deviceId }
+                if (deviceId.isEmpty()) {
+                    result.error("INVALID_ARGS", "deviceId must not be empty", null)
+                    return
+                }
+                result.success(pinDeviceShortcut(deviceId, deviceName))
+            }
+
             else -> result.notImplemented()
         }
     }
@@ -226,7 +280,72 @@ class MainActivity : FlutterActivity() {
         return false
     }
 
+    private fun handleShortcutIntent(intent: Intent?) {
+        if (intent?.action != ACTION_OPEN_MOUNTED_DEVICE) return
+        val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID)?.trim().orEmpty()
+        intent.action = null
+        if (deviceId.isEmpty()) return
+
+        val appContext = applicationContext
+        shortcutExecutor.execute {
+            if (!CrodefNativeBridge.ensureInitialized(appContext)) {
+                return@execute
+            }
+            var mounted = CrodefNativeBridge.isDeviceMounted(deviceId)
+            if (!mounted) {
+                val authRequired = CrodefMountPrefs.isWebdavAuthRequired(appContext)
+                val optsJson = JSONObject().put("webdav_auth_required", authRequired).toString()
+                val mountRes = runCatching {
+                    CrodefNativeBridge.nativeMountDevice(deviceId, optsJson)
+                }.getOrNull()
+                val ok = mountRes?.let {
+                    runCatching { JSONObject(it).optBoolean("ok", false) }.getOrDefault(false)
+                } == true
+                mounted = ok || CrodefNativeBridge.isDeviceMounted(deviceId)
+            }
+            CrodefNativeBridge.syncMountState(appContext)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (mounted || !CrodefMountPrefs.isOnlyShowMounted(appContext)) {
+                    if (!launchSystemFiles(deviceId)) {
+                        Toast.makeText(
+                            this,
+                            "Could not open System Files for this device",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } else {
+                    Toast.makeText(
+                        this,
+                        "Could not mount device \u2014 peer may be offline",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun pinDeviceShortcut(deviceId: String, deviceName: String): Boolean {
+        val shortcutManager = getSystemService(ShortcutManager::class.java) ?: return false
+        if (!shortcutManager.isRequestPinShortcutSupported) {
+            return false
+        }
+        val shortcutIntent = Intent(this, MainActivity::class.java).apply {
+            action = ACTION_OPEN_MOUNTED_DEVICE
+            putExtra(EXTRA_DEVICE_ID, deviceId)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+        }
+        val shortcut = ShortcutInfo.Builder(this, "crodef_mount_$deviceId")
+            .setShortLabel(deviceName.take(25))
+            .setLongLabel("Open $deviceName")
+            .setIcon(Icon.createWithResource(this, R.mipmap.ic_launcher))
+            .setIntent(shortcutIntent)
+            .build()
+        return shortcutManager.requestPinShortcut(shortcut, null)
+    }
+
     override fun onDestroy() {
+        shortcutExecutor.shutdown()
         nsdHelper?.stopAll()
         nsdHelper = null
         super.onDestroy()

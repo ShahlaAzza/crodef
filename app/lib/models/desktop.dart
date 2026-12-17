@@ -41,7 +41,7 @@ class DesktopEnvStatus {
   bool get fuseReady => fuseSupported && devFuseAvailable && fusermount3Available;
 }
 
-/// Active desktop mount (`MountInfo`).
+/// Active peer mount (`MountInfo`: desktop FUSE3/WinFsp or Android WebDAV).
 class MountInfo {
   const MountInfo({
     required this.deviceId,
@@ -49,6 +49,10 @@ class MountInfo {
     required this.location,
     required this.mounted,
     this.driveLetter,
+    this.mountKind,
+    this.webdavUrl,
+    this.webdavUsername,
+    this.webdavPassword,
   });
 
   factory MountInfo.fromJson(Map<String, dynamic> json) => MountInfo(
@@ -57,42 +61,89 @@ class MountInfo {
         location: jsonString(json, 'location'),
         mounted: jsonBool(json, 'mounted'),
         driveLetter: jsonStringOrNull(json, 'drive_letter'),
+        mountKind: jsonStringOrNull(json, 'mount_kind'),
+        webdavUrl: jsonStringOrNull(json, 'webdav_url'),
+        webdavUsername: jsonStringOrNull(json, 'webdav_username'),
+        webdavPassword: jsonStringOrNull(json, 'webdav_password'),
       );
 
   final String deviceId;
   final String deviceName;
 
-  /// `~/Crodef/<Device>` on Linux or `\\crodef\<Device>` on Windows.
+  /// `~/Crodef/<Device>` on Linux, `\\crodef\<Device>` on Windows, or localhost WebDAV URL on Android.
   final String location;
   final bool mounted;
   final String? driveLetter;
+  final String? mountKind;
+  final String? webdavUrl;
+  final String? webdavUsername;
+  final String? webdavPassword;
+
+  /// `true` when this mount uses Android's localhost WebDAV bridge.
+  bool get isAndroidWebDav =>
+      mountKind == 'android_webdav' ||
+      (webdavUrl != null && webdavUrl!.isNotEmpty);
+
+  /// Localhost WebDAV URL with `Uri.encodeComponent(username):Uri.encodeComponent(password)@`
+  /// embedded when both credentials are non-empty.
+  String? get webdavAuthenticatedUrl {
+    final rawUrl = webdavUrl;
+    if (rawUrl == null || rawUrl.isEmpty) return null;
+    final user = webdavUsername;
+    final pass = webdavPassword;
+    if (user == null || user.isEmpty || pass == null || pass.isEmpty) {
+      return rawUrl;
+    }
+    final encodedAuth =
+        '${Uri.encodeComponent(user)}:${Uri.encodeComponent(pass)}';
+    final schemeEnd = rawUrl.indexOf('://');
+    if (schemeEnd < 0) return rawUrl;
+    final prefix = rawUrl.substring(0, schemeEnd + 3);
+    final rest = rawUrl.substring(schemeEnd + 3);
+    final slashIdx = rest.indexOf('/');
+    final authority = slashIdx >= 0 ? rest.substring(0, slashIdx) : rest;
+    final suffix = slashIdx >= 0 ? rest.substring(slashIdx) : '';
+    final atIdx = authority.lastIndexOf('@');
+    final hostPort = atIdx >= 0 ? authority.substring(atIdx + 1) : authority;
+    if (hostPort.isEmpty) return rawUrl;
+    return '$prefix$encodedAuth@$hostPort$suffix';
+  }
 }
 
-/// Desktop mount options for `crodef_mount_device`.
+/// Mount options for `crodef_mount_device`.
 class MountOptions {
   const MountOptions({
     this.mountpoint,
     this.fsName,
     this.driveLetter,
     this.volumePrefix,
+    this.webdavPort,
+    this.webdavAuthRequired,
   });
 
   final String? mountpoint;
   final String? fsName;
   final String? driveLetter;
   final String? volumePrefix;
+  final int? webdavPort;
+  final bool? webdavAuthRequired;
 
   bool get isEmpty =>
       mountpoint == null &&
       fsName == null &&
       driveLetter == null &&
-      volumePrefix == null;
+      volumePrefix == null &&
+      webdavPort == null &&
+      webdavAuthRequired == null;
 
   Map<String, dynamic> toJson() => {
         if (mountpoint != null) 'mountpoint': mountpoint,
         if (fsName != null) 'fs_name': fsName,
         if (driveLetter != null) 'drive_letter': driveLetter,
         if (volumePrefix != null) 'volume_prefix': volumePrefix,
+        if (webdavPort != null) 'webdav_port': webdavPort,
+        if (webdavAuthRequired != null)
+          'webdav_auth_required': webdavAuthRequired,
       };
 }
 

@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../models/models.dart';
@@ -189,7 +190,8 @@ class _DeviceCard extends StatelessWidget {
     final mount = state.mountFor(device.id);
     final isMounted = mount?.mounted ?? false;
     final autoMount = controller.isAutoMountEnabled(device.id);
-    final supportsMounts = controller.platform.supportsDesktopMounts;
+    final supportsMounts = controller.platform.supportsMounts;
+    final supportsDesktopMounts = controller.platform.supportsDesktopMounts;
     final theme = Theme.of(context);
 
     return Card(
@@ -251,14 +253,23 @@ class _DeviceCard extends StatelessWidget {
             ),
             if (supportsMounts) ...[
               const SizedBox(height: 10),
-              Text(
-                isMounted
-                    ? 'Mounted: ${mount!.location}'
-                    : 'Mount target: ${controller.platform.mountLocationFor(device.name)}',
-                style: theme.textTheme.bodySmall,
-                overflow: TextOverflow.ellipsis,
-              ),
-              const SizedBox(height: 6),
+              if (supportsDesktopMounts) ...[
+                Text(
+                  isMounted
+                      ? 'Mounted: ${mount!.location}'
+                      : 'Mount target: ${controller.platform.mountLocationFor(device.name)}',
+                  style: theme.textTheme.bodySmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+              ] else if (!isMounted) ...[
+                Text(
+                  'Mount target: System Files & Local WebDAV (127.0.0.1)',
+                  style: theme.textTheme.bodySmall,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                const SizedBox(height: 6),
+              ],
               Wrap(
                 spacing: 8,
                 runSpacing: 6,
@@ -302,6 +313,14 @@ class _DeviceCard extends StatelessWidget {
                   ),
                 ],
               ),
+              if (controller.platform.isAndroid && isMounted) ...[
+                const SizedBox(height: 10),
+                _AndroidMountedStoragePanel(
+                  device: device,
+                  mount: mount!,
+                  controller: controller,
+                ),
+              ],
             ],
             const SizedBox(height: 12),
             Row(
@@ -338,6 +357,203 @@ class _DeviceCard extends StatelessWidget {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+class _AndroidMountedStoragePanel extends StatefulWidget {
+  const _AndroidMountedStoragePanel({
+    required this.device,
+    required this.mount,
+    required this.controller,
+  });
+
+  final TrustedDevice device;
+  final MountInfo mount;
+  final CrodefController controller;
+
+  @override
+  State<_AndroidMountedStoragePanel> createState() =>
+      _AndroidMountedStoragePanelState();
+}
+
+class _AndroidMountedStoragePanelState
+    extends State<_AndroidMountedStoragePanel> {
+  bool _obscurePassword = true;
+
+  Future<void> _copyText(
+    BuildContext context,
+    String text,
+    String message,
+  ) async {
+    await Clipboard.setData(ClipboardData(text: text));
+    if (context.mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text(message)),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final device = widget.device;
+    final mount = widget.mount;
+    final ctrl = widget.controller;
+
+    final webdavUrl = (mount.webdavUrl != null && mount.webdavUrl!.isNotEmpty)
+        ? mount.webdavUrl!
+        : mount.location;
+    final username = mount.webdavUsername;
+    final password = mount.webdavPassword;
+    final hasCreds = username != null &&
+        username.isNotEmpty &&
+        password != null &&
+        password.isNotEmpty;
+    final authUrl = hasCreds ? mount.webdavAuthenticatedUrl : null;
+
+    return Container(
+      key: Key('android_mounted_panel_${device.id}'),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: theme.colorScheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: theme.colorScheme.outlineVariant),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                Icons.storage_outlined,
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Mounted in System Files & Local WebDAV',
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+              IconButton(
+                key: Key('pin_shortcut_${device.id}'),
+                icon: const Icon(Icons.push_pin_outlined, size: 18),
+                tooltip: 'Pin Home Shortcut',
+                visualDensity: VisualDensity.compact,
+                onPressed: ctrl.busy
+                    ? null
+                    : () => unawaited(ctrl.pinDeviceShortcut(device)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          Row(
+            children: [
+              Text('WebDAV URL: ', style: theme.textTheme.bodySmall),
+              Expanded(
+                child: Text(
+                  webdavUrl,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    fontFamily: 'monospace',
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              IconButton(
+                key: Key('copy_webdav_url_${device.id}'),
+                icon: const Icon(Icons.copy, size: 18),
+                tooltip: 'Copy URL',
+                visualDensity: VisualDensity.compact,
+                onPressed: () =>
+                    unawaited(_copyText(context, webdavUrl, 'WebDAV URL copied')),
+              ),
+            ],
+          ),
+          if (hasCreds) ...[
+            Row(
+              children: [
+                Text('Username: ', style: theme.textTheme.bodySmall),
+                Expanded(
+                  child: Text(
+                    username,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ],
+            ),
+            Row(
+              children: [
+                Text('Password: ', style: theme.textTheme.bodySmall),
+                Expanded(
+                  child: Text(
+                    _obscurePassword ? '••••••••••••' : password,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      fontFamily: 'monospace',
+                    ),
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                IconButton(
+                  key: Key('toggle_webdav_pass_${device.id}'),
+                  icon: Icon(
+                    _obscurePassword ? Icons.visibility : Icons.visibility_off,
+                    size: 18,
+                  ),
+                  tooltip: _obscurePassword ? 'Show Password' : 'Hide Password',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => setState(
+                    () => _obscurePassword = !_obscurePassword,
+                  ),
+                ),
+                IconButton(
+                  key: Key('copy_webdav_pass_${device.id}'),
+                  icon: const Icon(Icons.copy, size: 18),
+                  tooltip: 'Copy Password',
+                  visualDensity: VisualDensity.compact,
+                  onPressed: () => unawaited(
+                    _copyText(context, password, 'WebDAV password copied'),
+                  ),
+                ),
+              ],
+            ),
+            if (authUrl != null && authUrl.isNotEmpty) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  OutlinedButton.icon(
+                    key: Key('copy_webdav_auth_url_${device.id}'),
+                    onPressed: () => unawaited(
+                      _copyText(
+                        context,
+                        authUrl,
+                        'Authenticated WebDAV URL copied',
+                      ),
+                    ),
+                    icon: const Icon(Icons.link, size: 16),
+                    label: const Text('Copy Auth URL'),
+                  ),
+                  Text(
+                    'For VLC, Kodi, MiXplorer, Material Files, and Solid Explorer',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ],
+        ],
       ),
     );
   }

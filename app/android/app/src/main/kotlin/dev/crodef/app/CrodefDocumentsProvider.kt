@@ -153,11 +153,25 @@ class CrodefDocumentsProvider : DocumentsProvider() {
     override fun queryRoots(projection: Array<String>?): Cursor {
         val ctx = ensureBridgeReady()
         val result = MatrixCursor(projection ?: DEFAULT_ROOT_PROJECTION)
-        val env = JSONObject(CrodefNativeBridge.nativeListTrustedDevices())
+        val env = JSONObject(CrodefNativeBridge.nativeGetStateJson())
         if (!env.optBoolean("ok", false)) {
             return result
         }
-        val devices = env.optJSONArray("data") ?: JSONArray()
+        val data = env.optJSONObject("data") ?: return result
+        val devices = data.optJSONArray("trusted_devices") ?: JSONArray()
+        val mounts = data.optJSONArray("mounts") ?: JSONArray()
+        val mountedDeviceIds = HashSet<String>()
+        for (i in 0 until mounts.length()) {
+            val mount = mounts.optJSONObject(i) ?: continue
+            if (mount.optBoolean("mounted", false)) {
+                val devId = mount.optString("device_id")
+                if (devId.isNotEmpty()) {
+                    mountedDeviceIds.add(devId)
+                }
+            }
+        }
+        val onlyShowMounted = CrodefMountPrefs.isOnlyShowMounted(ctx)
+
         for (i in 0 until devices.length()) {
             val dev = devices.optJSONObject(i) ?: continue
             if (dev.optBoolean("revoked", false)) {
@@ -165,9 +179,15 @@ class CrodefDocumentsProvider : DocumentsProvider() {
             }
             val deviceId = dev.optString("id")
             if (deviceId.isEmpty()) continue
+            val isMounted = mountedDeviceIds.contains(deviceId)
+            if (onlyShowMounted && !isMounted) {
+                continue
+            }
             val name = dev.optString("name", deviceId)
             val os = dev.optString("os", "unknown").uppercase()
             val fp = dev.optString("fingerprint", "")
+            val baseSummary = if (fp.isNotEmpty()) "$os \u2022 $fp" else os
+            val summary = if (isMounted) "Mounted \u2022 $baseSummary" else baseSummary
 
             result.newRow().apply {
                 add(DocumentsContract.Root.COLUMN_ROOT_ID, deviceId)
@@ -179,10 +199,7 @@ class CrodefDocumentsProvider : DocumentsProvider() {
                 )
                 add(DocumentsContract.Root.COLUMN_ICON, R.mipmap.ic_launcher)
                 add(DocumentsContract.Root.COLUMN_TITLE, name)
-                add(
-                    DocumentsContract.Root.COLUMN_SUMMARY,
-                    if (fp.isNotEmpty()) "$os • $fp" else os
-                )
+                add(DocumentsContract.Root.COLUMN_SUMMARY, summary)
                 add(DocumentsContract.Root.COLUMN_DOCUMENT_ID, encodeDocumentId(deviceId, "/"))
             }
         }

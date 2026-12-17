@@ -1,0 +1,294 @@
+name: Crodef Android Release
+
+on:
+  push:
+    tags: ['android-v*']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-android:
+    name: Rust Core (Android JNI & WebDAV Tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: core
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain with Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, x86_64-linux-android
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Run crodef-webdav and crodef-ffi tests
+        run: cargo test -p crodef-webdav -p crodef-ffi
+
+      - name: Setup Android SDK and NDK
+        uses: android-actions/setup-android@v4
+
+      - name: Ensure Android NDK is installed
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${ANDROID_NDK_HOME:-}" ] || [ ! -d "${ANDROID_NDK_HOME}" ]; then
+            { yes || true; } | sdkmanager --install "ndk;27.2.12479018" >/dev/null
+            echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/27.2.12479018" >> "$GITHUB_ENV"
+          fi
+
+      - name: Install cargo-ndk
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-ndk
+
+      - name: Build libcrodef_ffi.so for arm64-v8a and x86_64
+        run: |
+          mkdir -p ../app/android/app/src/main/jniLibs
+          cargo ndk \
+            -t arm64-v8a \
+            -t x86_64 \
+            -o ../app/android/app/src/main/jniLibs \
+            build -p crodef-ffi --release
+          test -f ../app/android/app/src/main/jniLibs/arm64-v8a/libcrodef_ffi.so
+          test -f ../app/android/app/src/main/jniLibs/x86_64/libcrodef_ffi.so
+
+      - name: Upload Android jniLibs artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-ffi-android
+          path: app/android/app/src/main/jniLibs
+          if-no-files-found: error
+
+  flutter-check:
+    name: Flutter Analyze & Test
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Analyze Dart code
+        run: flutter analyze
+
+      - name: Run Flutter unit and widget tests
+        run: flutter test
+
+  flutter-build-android:
+    name: Flutter Release (Android APK)
+    needs: [rust-android, flutter-check]
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Download Android jniLibs
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-ffi-android
+          path: app/android/app/src/main/jniLibs
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Fetch Flutter dependencies
+        run: flutter pub get
+
+      - name: Prepare Android release signing
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          REQUIRE_SIGNING="false"
+          if [[ "${GITHUB_REF:-}" == refs/tags/android-v* ]]; then
+            REQUIRE_SIGNING="true"
+          fi
+          echo "CRODEF_REQUIRE_RELEASE_SIGNING=${REQUIRE_SIGNING}" >> "$GITHUB_ENV"
+
+          if [[ -n "${ANDROID_KEYSTORE_BASE64:-}" && -n "${ANDROID_KEYSTORE_PASSWORD:-}" && -n "${ANDROID_KEY_ALIAS:-}" && -n "${ANDROID_KEY_PASSWORD:-}" ]]; then
+            KEYSTORE_PATH="${RUNNER_TEMP}/crodef-release.p12"
+            printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d '\r\n' | base64 -d > "${KEYSTORE_PATH}"
+            chmod 600 "${KEYSTORE_PATH}"
+            {
+              echo "CRODEF_KEYSTORE_PATH=${KEYSTORE_PATH}"
+              echo "CRODEF_KEYSTORE_PASSWORD=${ANDROID_KEYSTORE_PASSWORD}"
+              echo "CRODEF_KEY_ALIAS=${ANDROID_KEY_ALIAS}"
+              echo "CRODEF_KEY_PASSWORD=${ANDROID_KEY_PASSWORD}"
+              echo "CRODEF_RELEASE_SIGNED=true"
+            } >> "$GITHUB_ENV"
+          elif [[ "${REQUIRE_SIGNING}" == "true" ]]; then
+            echo "::error::Android release signing secrets are missing for tag build ${GITHUB_REF}."
+            exit 1
+          else
+            echo "CRODEF_RELEASE_SIGNED=false" >> "$GITHUB_ENV"
+            echo "Android release signing secrets not present; falling back to debug signing for non-tag build."
+          fi
+
+      - name: Build Android release APK
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF:-}" == refs/tags/android-v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+            VER="${TAG#android-}"
+          else
+            PUBSPEC_VER="$(grep -E '^version:' pubspec.yaml | head -n1 | awk '{print $2}' | cut -d'+' -f1)"
+            VER="v${PUBSPEC_VER#v}"
+            TAG="android-${VER}"
+          fi
+          if [[ "${VER}" != v* ]]; then
+            VER="v${VER}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VER=${VER}" >> "$GITHUB_ENV"
+          flutter build apk --release
+          mkdir -p dist
+          cp -f build/app/outputs/flutter-apk/app-release.apk "dist/crodef-${VER}-android.apk"
+
+      - name: Verify Android APK signature
+        run: |
+          set -euo pipefail
+          APK_PATH="dist/crodef-${RELEASE_VER}-android.apk"
+          test -s "${APK_PATH}"
+          APKSIGNER="$(command -v apksigner || true)"
+          if [[ -z "${APKSIGNER}" && -n "${ANDROID_HOME:-}" && -d "${ANDROID_HOME}/build-tools" ]]; then
+            APKSIGNER="$(find "${ANDROID_HOME}/build-tools" -maxdepth 2 -type f -name apksigner | sort -V | tail -n1 || true)"
+          fi
+          if [[ -z "${APKSIGNER}" ]]; then
+            echo "::error::apksigner not found in PATH or \$ANDROID_HOME/build-tools"
+            exit 1
+          fi
+          CERT_OUTPUT="$("${APKSIGNER}" verify --print-certs "${APK_PATH}")"
+          echo "${CERT_OUTPUT}"
+          if [[ "${CRODEF_RELEASE_SIGNED:-false}" == "true" || "${CRODEF_REQUIRE_RELEASE_SIGNING:-false}" == "true" ]]; then
+            if grep -q "CN=Android Debug" <<< "${CERT_OUTPUT}"; then
+              echo "::error::APK is signed with Android Debug certificate instead of release keystore."
+              exit 1
+            fi
+          fi
+
+      - name: Clean up temporary Android keystore
+        if: always()
+        run: rm -f "${RUNNER_TEMP}/crodef-release.p12"
+
+      - name: Upload Android APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: crodef-android-only-release
+          path: app/dist/crodef-${{ env.RELEASE_VER }}-android.apk
+          if-no-files-found: error
+
+  release-android:
+    name: Publish Android-Only GitHub Release
+    if: startsWith(github.ref, 'refs/tags/android-v')
+    needs: [flutter-build-android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download Android release artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: crodef-android-only-release
+          path: release-assets
+
+      - name: Verify APK and generate SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VER="${TAG#android-}"
+          if [[ "${VER}" != v* ]]; then
+            VER="v${VER}"
+          fi
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "RELEASE_VER=${VER}" >> "$GITHUB_ENV"
+          APK_FILE="crodef-${VER}-android.apk"
+          test -s "release-assets/${APK_FILE}"
+          cd release-assets
+          sha256sum "${APK_FILE}" > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Publish Android GitHub Release (keep v0.1.3 as Latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          REPO="${{ github.repository }}"
+          TAG="${RELEASE_TAG:-${GITHUB_REF_NAME}}"
+          VER="${RELEASE_VER}"
+          NOTES_FILE="${RUNNER_TEMP}/release-notes-android.md"
+          cat > "${NOTES_FILE}" <<'EOF'
+          ## Crodef Android __VER__ (`__TAG__`) — Direct Download
+
+          - **Android (`.apk`):** [crodef-__VER__-android.apk](https://github.com/__REPO__/releases/download/__TAG__/crodef-__VER__-android.apk)
+
+          Checksums (`SHA256SUMS.txt`) are attached under **Assets** below.
+
+          > [!NOTE]
+          > This is an **Android-only** feature release. Linux (`.deb`) and Windows (`.exe`) desktop installers remain on the Latest Release (`v0.1.3`).
+
+          ### What's New in Android __VER__
+          - **Option A — System Files Mount Control:**
+            - Explicit **Mount / Mounted** and **Auto-mount** chips on Android device cards (`DevicesScreen`).
+            - New **Only show mounted devices in System Files** toggle in **Settings → Android Mounted Storage** (enabled by default) so `CrodefDocumentsProvider` exposes actively mounted peers cleanly.
+            - **Crodef Mount** Quick Settings Tile, **Pin Home Shortcut** per device card, and dual-keepalive `CrodefHostService` so mounted storage stays active even when host sharing is paused or idle-stopped.
+          - **Option B — Localhost WebDAV Bridge (`127.0.0.1`):**
+            - Mounting a paired device on Android also starts an in-process pure-Tokio RFC 4918 WebDAV server bound strictly to `127.0.0.1` with chunked `Range` `GET`/`PUT` streaming and optional per-mount HTTP Basic Auth (`crodef` + CSPRNG password, configurable in Settings).
+            - 1-tap **Copy URL**, **Copy Password**, and **Copy Auth URL** actions in each mounted device card for third-party Android apps including **Material Files**, **Solid Explorer**, **MiXplorer**, **VLC**, and **Kodi**.
+          - **In-Place Upgrade:** Signed with Crodef's persistent release certificate (`v0.1.3+`), updating cleanly over `v0.1.3` without losing paired devices or shared folders.
+          EOF
+          sed -i "s|__TAG__|${TAG}|g; s|__VER__|${VER}|g; s|__REPO__|${REPO}|g" "${NOTES_FILE}"
+
+          ASSETS=(
+            "release-assets/crodef-${VER}-android.apk"
+            "release-assets/SHA256SUMS.txt"
+          )
+
+          if gh release view "${TAG}" -R "${REPO}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" -R "${REPO}" --clobber "${ASSETS[@]}"
+            gh release edit "${TAG}" -R "${REPO}" --title "Crodef Android ${VER}" --notes-file "${NOTES_FILE}" --latest=false
+          else
+            gh release create "${TAG}" -R "${REPO}" --verify-tag --latest=false --title "Crodef Android ${VER}" --notes-file "${NOTES_FILE}" "${ASSETS[@]}"
+          fi

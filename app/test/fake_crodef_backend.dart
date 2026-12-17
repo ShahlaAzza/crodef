@@ -96,6 +96,7 @@ class FakeCrodefBackend extends CrodefBackend {
   final List<String> revokeCalls = [];
   final List<String> disconnectCalls = [];
   final List<String> mountCalls = [];
+  final List<(String, MountOptions?)> mountOptionCalls = [];
   final List<String> unmountCalls = [];
   final Map<String, List<VfsDirEntry>> remoteDirs = {};
   final Map<String, Uint8List> remoteFiles = {};
@@ -383,13 +384,37 @@ class FakeCrodefBackend extends CrodefBackend {
     MountOptions? options,
   ]) async {
     mountCalls.add(deviceId);
+    mountOptionCalls.add((deviceId, options));
     final dev = state.trustedDevices.firstWhere((d) => d.id == deviceId);
-    final info = MountInfo(
-      deviceId: deviceId,
-      deviceName: dev.name,
-      location: '/home/user/Crodef/${dev.name}',
-      mounted: true,
-    );
+    final isAndroidMount = state.os == OsType.android ||
+        options?.webdavAuthRequired != null ||
+        options?.webdavPort != null;
+    final MountInfo info;
+    if (isAndroidMount) {
+      final port = (options?.webdavPort != null && options!.webdavPort! > 0)
+          ? options.webdavPort!
+          : 42440;
+      final url = 'http://127.0.0.1:$port/';
+      final authRequired = options?.webdavAuthRequired ?? true;
+      info = MountInfo(
+        deviceId: deviceId,
+        deviceName: dev.name,
+        location: url,
+        mounted: true,
+        mountKind: 'android_webdav',
+        webdavUrl: url,
+        webdavUsername: authRequired ? 'crodef' : null,
+        webdavPassword: authRequired ? 'testpass1234abcd' : null,
+      );
+    } else {
+      info = MountInfo(
+        deviceId: deviceId,
+        deviceName: dev.name,
+        location: '/home/user/Crodef/${dev.name}',
+        mounted: true,
+        mountKind: 'fuse3',
+      );
+    }
     state = state.copyWith(
       mounts: [
         ...state.mounts.where((m) => m.deviceId != deviceId),
@@ -512,6 +537,9 @@ class FakePlatformBridge extends PlatformBridge {
     this.backgroundServiceSupported = true,
     this.backgroundServiceEnabled = false,
     bool? backgroundServiceActive,
+    this.androidOnlyShowMounted = true,
+    this.androidWebdavAuthRequired = true,
+    this.pinShortcutResult = true,
   }) : backgroundServiceActive =
             backgroundServiceActive ?? backgroundServiceEnabled;
 
@@ -521,6 +549,9 @@ class FakePlatformBridge extends PlatformBridge {
   bool backgroundServiceSupported;
   bool backgroundServiceEnabled;
   bool backgroundServiceActive;
+  bool androidOnlyShowMounted;
+  bool androidWebdavAuthRequired;
+  bool pinShortcutResult;
   final List<bool> setBackgroundServiceCalls = [];
   int restartBackgroundServiceCalls = 0;
   int stopBackgroundServiceCalls = 0;
@@ -531,6 +562,10 @@ class FakePlatformBridge extends PlatformBridge {
   int stopHostServiceCalls = 0;
   int requestAllFilesCalls = 0;
   int firewallLaunchCalls = 0;
+  final List<int> notifyMountsChangedCalls = [];
+  int getAndroidMountPrefsCalls = 0;
+  final List<(bool?, bool?)> setAndroidMountPrefsCalls = [];
+  final List<(String, String)> pinDeviceShortcutCalls = [];
 
   @override
   CrodefPlatform get platform => simulatedPlatform;
@@ -609,6 +644,48 @@ class FakePlatformBridge extends PlatformBridge {
 
   @override
   Future<bool> stopDiscovery() async => true;
+
+  @override
+  Future<bool> notifyMountsChanged(int mountedCount) async {
+    notifyMountsChangedCalls.add(mountedCount);
+    return true;
+  }
+
+  @override
+  Future<AndroidMountPrefs> getAndroidMountPrefs() async {
+    getAndroidMountPrefsCalls++;
+    return AndroidMountPrefs(
+      onlyShowMounted: androidOnlyShowMounted,
+      webdavAuthRequired: androidWebdavAuthRequired,
+    );
+  }
+
+  @override
+  Future<AndroidMountPrefs> setAndroidMountPrefs({
+    bool? onlyShowMounted,
+    bool? webdavAuthRequired,
+  }) async {
+    setAndroidMountPrefsCalls.add((onlyShowMounted, webdavAuthRequired));
+    if (onlyShowMounted != null) {
+      androidOnlyShowMounted = onlyShowMounted;
+    }
+    if (webdavAuthRequired != null) {
+      androidWebdavAuthRequired = webdavAuthRequired;
+    }
+    return AndroidMountPrefs(
+      onlyShowMounted: androidOnlyShowMounted,
+      webdavAuthRequired: androidWebdavAuthRequired,
+    );
+  }
+
+  @override
+  Future<bool> pinDeviceShortcut({
+    required String deviceId,
+    required String deviceName,
+  }) async {
+    pinDeviceShortcutCalls.add((deviceId, deviceName));
+    return pinShortcutResult;
+  }
 
   @override
   Future<bool> launchFirewallHelper(String command) async {

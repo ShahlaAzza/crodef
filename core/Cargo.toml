@@ -6,6 +6,7 @@ members = [
     "crodef-vfs",
     "crodef-protocol",
     "crodef-client",
+    "crodef-webdav",
     "crodef-linux-fuse",
     "crodef-win-winfsp",
     "crodef-cli",
@@ -25,6 +26,7 @@ crodef-crypto = { path = "crodef-crypto" }
 crodef-vfs = { path = "crodef-vfs" }
 crodef-protocol = { path = "crodef-protocol" }
 crodef-client = { path = "crodef-client" }
+crodef-webdav = { path = "crodef-webdav" }
 crodef-linux-fuse = { path = "crodef-linux-fuse" }
 crodef-win-winfsp = { path = "crodef-win-winfsp" }
 

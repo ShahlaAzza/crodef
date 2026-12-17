@@ -140,6 +140,68 @@ void main() {
       expect(formatBytes(2048), '2.0 KB');
       expect(formatBytes(1048576), '1.0 MB');
     });
+
+    test('MountInfo parses desktop and Android WebDAV fields with encoded auth URL', () {
+      final desktopMount = MountInfo.fromJson(const {
+        'device_id': 'dev-1',
+        'device_name': 'ThinkPad',
+        'location': '/home/s/Crodef/ThinkPad',
+        'mounted': true,
+      });
+      expect(desktopMount.mountKind, isNull);
+      expect(desktopMount.isAndroidWebDav, isFalse);
+      expect(desktopMount.webdavAuthenticatedUrl, isNull);
+
+      final fuseMount = MountInfo.fromJson(const {
+        'device_id': 'dev-1',
+        'device_name': 'ThinkPad',
+        'location': '/home/s/Crodef/ThinkPad',
+        'mounted': true,
+        'mount_kind': 'fuse3',
+      });
+      expect(fuseMount.isAndroidWebDav, isFalse);
+
+      final webdavMount = MountInfo.fromJson(const {
+        'device_id': 'dev-2',
+        'device_name': 'StudioPC',
+        'location': 'http://127.0.0.1:45555/',
+        'mounted': true,
+        'mount_kind': 'android_webdav',
+        'webdav_url': 'http://127.0.0.1:45555/',
+        'webdav_username': 'crodef',
+        'webdav_password': 'p@ss/word:1%',
+      });
+      expect(webdavMount.isAndroidWebDav, isTrue);
+      expect(
+        webdavMount.webdavAuthenticatedUrl,
+        'http://crodef:p%40ss%2Fword%3A1%25@127.0.0.1:45555/',
+      );
+
+      final unauthMount = MountInfo.fromJson(const {
+        'device_id': 'dev-3',
+        'device_name': 'NAS',
+        'location': 'http://127.0.0.1:46666/',
+        'mounted': true,
+        'mount_kind': 'android_webdav',
+        'webdav_url': 'http://127.0.0.1:46666/',
+      });
+      expect(unauthMount.isAndroidWebDav, isTrue);
+      expect(unauthMount.webdavAuthenticatedUrl, 'http://127.0.0.1:46666/');
+
+      const emptyOpts = MountOptions();
+      expect(emptyOpts.isEmpty, isTrue);
+      expect(emptyOpts.toJson(), isEmpty);
+
+      const webdavOpts = MountOptions(
+        webdavPort: 42440,
+        webdavAuthRequired: false,
+      );
+      expect(webdavOpts.isEmpty, isFalse);
+      expect(webdavOpts.toJson(), {
+        'webdav_port': 42440,
+        'webdav_auth_required': false,
+      });
+    });
   });
 
   group('PlatformBridge & Android MethodChannel', () {
@@ -209,6 +271,90 @@ void main() {
       ]);
       expect(calls[4].arguments, {'deviceId': 'd1'});
       expect(calls[5].arguments, {'idleTimeoutMs': 900000});
+    });
+
+    test('AndroidPlatformBridge invokes mount prefs, notifyMountsChanged, and pinDeviceShortcut channels', () async {
+      final calls = <MethodCall>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel(AndroidPlatformBridge.channelName);
+
+      var onlyShowMounted = true;
+      var webdavAuthRequired = true;
+
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        switch (call.method) {
+          case 'notifyMountsChanged':
+            return true;
+          case 'getAndroidMountPrefs':
+            return {
+              'onlyShowMounted': onlyShowMounted,
+              'webdavAuthRequired': webdavAuthRequired,
+            };
+          case 'setAndroidMountPrefs':
+            final args = (call.arguments as Map?) ?? const {};
+            if (args.containsKey('onlyShowMounted')) {
+              onlyShowMounted = args['onlyShowMounted'] as bool;
+            }
+            if (args.containsKey('webdavAuthRequired')) {
+              webdavAuthRequired = args['webdavAuthRequired'] as bool;
+            }
+            return {
+              'onlyShowMounted': onlyShowMounted,
+              'webdavAuthRequired': webdavAuthRequired,
+            };
+          case 'pinDeviceShortcut':
+            return true;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+      final bridge = AndroidPlatformBridge();
+      expect(bridge.supportsDesktopMounts, isFalse);
+      expect(bridge.supportsMounts, isTrue);
+      expect(bridge.mountLocationFor('ThinkPad'), 'System Files › ThinkPad');
+      expect(const UnsupportedPlatformBridge().supportsMounts, isFalse);
+      expect(LinuxPlatformBridge().supportsMounts, isTrue);
+      expect(WindowsPlatformBridge().supportsMounts, isTrue);
+
+      expect(await bridge.notifyMountsChanged(2), isTrue);
+      final initialPrefs = await bridge.getAndroidMountPrefs();
+      expect(initialPrefs.onlyShowMounted, isTrue);
+      expect(initialPrefs.webdavAuthRequired, isTrue);
+
+      final updatedPrefs = await bridge.setAndroidMountPrefs(
+        onlyShowMounted: false,
+        webdavAuthRequired: false,
+      );
+      expect(updatedPrefs.onlyShowMounted, isFalse);
+      expect(updatedPrefs.webdavAuthRequired, isFalse);
+
+      expect(
+        await bridge.pinDeviceShortcut(
+          deviceId: 'dev-1',
+          deviceName: 'ThinkPad',
+        ),
+        isTrue,
+      );
+
+      expect(calls.map((c) => c.method), [
+        'notifyMountsChanged',
+        'getAndroidMountPrefs',
+        'setAndroidMountPrefs',
+        'pinDeviceShortcut',
+      ]);
+      expect(calls[0].arguments, {'mountedCount': 2});
+      expect(calls[2].arguments, {
+        'onlyShowMounted': false,
+        'webdavAuthRequired': false,
+      });
+      expect(calls[3].arguments, {
+        'deviceId': 'dev-1',
+        'deviceName': 'ThinkPad',
+      });
     });
 
     test('LinuxPlatformBridge & WindowsPlatformBridge open native explorers', () async {
@@ -608,6 +754,92 @@ void main() {
       await controller.stopServiceAndShutdown();
       expect(backend.shutdownCalls, 1);
       expect(platform.stopBackgroundServiceCalls, 2);
+    });
+
+    test('CrodefController handles Android mounts, WebDAV prefs, auto-mount, notifyMountsChanged, and shortcuts', () async {
+      final initialState = CrodefState(
+        deviceId: 'dev-android-1',
+        fingerprint: 'AAAA-BBBB-CCCC-DDDD',
+        deviceName: 'Pixel-9',
+        os: OsType.android,
+        hostRunning: false,
+        connectedDevices: const ['dev-pc-1'],
+        trustedDevices: const [
+          TrustedDevice(
+            id: 'dev-pc-1',
+            name: 'Workstation',
+            os: OsType.linux,
+            fingerprint: '1111-2222-3333-4444',
+          ),
+          TrustedDevice(
+            id: 'dev-win-2',
+            name: 'GamingPC',
+            os: OsType.windows,
+            fingerprint: '5555-6666-7777-8888',
+          ),
+        ],
+      );
+      final backend = FakeCrodefBackend(initialState: initialState);
+      final platform = FakePlatformBridge(
+        simulatedPlatform: CrodefPlatform.android,
+        androidOnlyShowMounted: true,
+        androidWebdavAuthRequired: true,
+      );
+      final controller = CrodefController(
+        backend: backend,
+        platform: platform,
+      );
+      addTearDown(controller.dispose);
+
+      await controller.initialize(startPolling: false);
+      expect(platform.getAndroidMountPrefsCalls, 1);
+      expect(controller.androidOnlyShowMounted, isTrue);
+      expect(controller.androidWebdavAuthRequired, isTrue);
+
+      // Mount passes webdavAuthRequired=true and notifies Android native layer.
+      final mount = await controller.mountDevice('dev-pc-1');
+      expect(mount?.isAndroidWebDav, isTrue);
+      expect(mount?.webdavUsername, 'crodef');
+      expect(mount?.webdavPassword, isNotEmpty);
+      expect(backend.mountOptionCalls.last.$2?.webdavAuthRequired, isTrue);
+      expect(platform.notifyMountsChangedCalls, [1]);
+
+      // Toggle prefs & mount second device without WebDAV auth.
+      await controller.setAndroidOnlyShowMounted(false);
+      expect(controller.androidOnlyShowMounted, isFalse);
+      await controller.setAndroidWebdavAuthRequired(false);
+      expect(controller.androidWebdavAuthRequired, isFalse);
+
+      // Auto-mount online/newly online device on Android.
+      await controller.setAutoMountEnabled('dev-win-2', true);
+      expect(backend.mountCalls, ['dev-pc-1']);
+      backend.state = backend.state.copyWith(
+        connectedDevices: const ['dev-pc-1', 'dev-win-2'],
+      );
+      await controller.refreshState();
+      expect(backend.mountCalls, ['dev-pc-1', 'dev-win-2']);
+      expect(backend.mountOptionCalls.last.$2?.webdavAuthRequired, isFalse);
+      expect(controller.state?.mountFor('dev-win-2')?.webdavPassword, isNull);
+      expect(platform.notifyMountsChangedCalls, [1, 2]);
+
+      // Disable auto-mount then unmount -> notifyMountsChanged updates to 1.
+      await controller.setAutoMountEnabled('dev-win-2', false);
+      expect(await controller.unmountDevice('dev-win-2'), isTrue);
+      expect(platform.notifyMountsChangedCalls, [1, 2, 1]);
+
+      // Open device files auto-mounts if unmounted and notifies.
+      final winDev = controller.state!.activeTrustedDevices[1];
+      expect(await controller.openDeviceFiles(winDev), isTrue);
+      expect(platform.notifyMountsChangedCalls, [1, 2, 1, 2]);
+      expect(platform.openedTargets, ['http://127.0.0.1:42440/']);
+
+      // Pin shortcut calls platform bridge.
+      expect(await controller.pinDeviceShortcut(winDev), isTrue);
+      expect(platform.pinDeviceShortcutCalls, [('dev-win-2', 'GamingPC')]);
+
+      // Revoke unmounts and notifies Android layer.
+      expect(await controller.revokeDevice('dev-pc-1'), isTrue);
+      expect(platform.notifyMountsChangedCalls, [1, 2, 1, 2, 1]);
     });
   });
 }

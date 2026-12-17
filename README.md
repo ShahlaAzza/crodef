@@ -30,7 +30,7 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
 | --- | --- | --- | --- |
 | **Linux (x64)** | Debian/Ubuntu `.deb` (`crodef` GUI + `crodef-cli` + `systemd` boot service) | `crodef-vX.Y.Z-linux-x64.deb` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
 | **Windows (x64)** | Windows `.exe` installer (`crodef.exe` + `crodef-cli.exe` on `PATH` + WinFsp 2.1+ + Private firewall + tray startup) | `crodef-vX.Y.Z-windows-x64-setup.exe` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
-| **Android** | Universal `.apk` (`arm64-v8a` & `x86_64`) | `crodef-vX.Y.Z-android.apk` | [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) |
+| **Android** | Universal `.apk` (`arm64-v8a` & `x86_64`, System Files + Localhost WebDAV mounts) | `crodef-v0.1.4-android.apk` | [Android v0.1.4](https://github.com/ShahlaAzza/crodef/releases/tag/android-v0.1.4) |
 
 > [!NOTE]
 > Portable archives (`crodef-vX.Y.Z-linux-x64.tar.gz`, `crodef-vX.Y.Z-windows-x64.zip`) and `SHA256SUMS.txt` checksums are attached under **Assets** on the [Latest Release](https://github.com/ShahlaAzza/crodef/releases/latest) page.
@@ -47,7 +47,7 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
 - **Windows (`.exe`):**
   Run `crodef-vX.Y.Z-windows-x64-setup.exe`. Installs `crodef.exe`, `crodef-cli.exe` (on system `PATH`), the official WinFsp 2.1+ runtime (if missing), a Private-profile Windows Firewall rule for TCP `22440`, and tray background startup on Windows sign-in (`crodef.exe --background`, toggleable under **Settings → Host Sharing & Service → Start with Windows**).
 - **Android (`.apk`):**
-  Install `crodef-vX.Y.Z-android.apk` (allow *Install unknown apps* if prompted). Signed with Crodef's persistent release key from `v0.1.3+` so future releases update in-place without losing paired devices (if upgrading from `v0.1.0`–`v0.1.2`, uninstall the older build once before installing). Remote devices appear in the Android System Files app and can also be browsed inside the Crodef app.
+  Install [`crodef-v0.1.4-android.apk`](https://github.com/ShahlaAzza/crodef/releases/tag/android-v0.1.4) (allow *Install unknown apps* if prompted). Signed with Crodef's persistent release key from `v0.1.3+` so `v0.1.4` updates in-place over `v0.1.3` without losing paired devices (if upgrading from `v0.1.0`–`v0.1.2`, uninstall the older build once before installing). Mount trusted peers from the **Devices** tab or **Crodef Mount** Quick Tile to access them in Android System Files or via the **Localhost WebDAV** bridge (`127.0.0.1`) in Material Files, Solid Explorer, MiXplorer, VLC, and Kodi.
 
 ---
 
@@ -69,7 +69,7 @@ Every release asset includes the version tag (`crodef-vX.Y.Z-*`) in its filename
 
 - **Linux (Client & Host):** Pure-Rust FUSE3 mount at `~/Crodef/<DeviceName>` (no `libfuse3-dev` build dependency; uses `/dev/fuse` and `fusermount3`).
 - **Windows (Client & Host):** WinFsp Network Filesystem mapped at `\\crodef\<DeviceName>` (with optional drive letter mapping).
-- **Android (Client):** `CrodefDocumentsProvider` (`dev.crodef.app.documents`) exposed directly in the Android System Files app using seekable `ProxyFileDescriptorCallback`.
+- **Android (Client):** Android Mounted Storage integrating paired peers into Android System Files (`CrodefDocumentsProvider`, `dev.crodef.app.documents`) with optional mounted-only filtering, Quick Tile / pinned shortcuts, and an in-process **Localhost WebDAV** bridge (`127.0.0.1`) for Material Files, Solid Explorer, MiXplorer, VLC, and Kodi.
 - **Android (Host):** Dual backend running inside an Android `ForegroundService` (`CrodefHostService`, with Quick Settings Tile support):
   - **Default:** Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE` / SAF).
   - **Optional:** All Files Access (`MANAGE_EXTERNAL_STORAGE`) high-performance POSIX mode.

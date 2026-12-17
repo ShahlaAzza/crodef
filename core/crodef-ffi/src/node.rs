@@ -1504,6 +1504,33 @@ impl CrodefNode {
         })
     }
 
+    pub fn unmount_all(&self) -> Result<usize> {
+        self.runtime.block_on(async {
+            let drained: Vec<(DeviceId, ActiveMount)> = {
+                let mut guard = self.mounts.lock().await;
+                guard.drain().collect()
+            };
+            let count = drained.len();
+            let mut first_err: Option<CrodefError> = None;
+            for (dev_id, mount) in drained {
+                if let Err(err) = mount.unmount().await {
+                    tracing::warn!(
+                        device_id = %dev_id,
+                        error = %err,
+                        "unmount failed during unmount_all"
+                    );
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                }
+            }
+            if let Some(err) = first_err {
+                return Err(err);
+            }
+            Ok(count)
+        })
+    }
+
     pub fn desktop_env_status(&self) -> DesktopEnvStatus {
         query_desktop_env_status()
     }

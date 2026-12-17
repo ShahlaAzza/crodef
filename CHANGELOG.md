@@ -4,6 +4,13 @@ All notable changes to Crodef are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [android-v0.1.4] - 2026-12-17
+
+### Added
+- **Android Mounted Storage & System Files Control (Option A):** Added **Mount / Mounted** and **Auto-mount** chips for paired devices on Android, **Only show mounted devices in System Files** preference (enabled by default in `CrodefDocumentsProvider`), **Crodef Mount** Quick Settings Tile, **Pin Home Shortcut** per device card, and dual-keepalive `CrodefHostService` keeping active client mounts alive independently of host sharing.
+- **Android Localhost WebDAV Bridge (Option B):** Added pure-Tokio `crodef-webdav` RFC 4918 WebDAV server bound strictly to `127.0.0.1` with chunked HTTP `Range` streaming, optional per-mount HTTP Basic Auth (`Protect local WebDAV with password` toggle in Settings), and 1-tap **Copy URL**, **Copy Password**, and **Copy Auth URL** actions for Material Files, Solid Explorer, MiXplorer, VLC, and Kodi.
+- **Android-Only Release Workflow & Version Bump:** Added `.github/workflows/release-android.yml` (`android-v*` tags, publishing with `--latest=false` so Linux & Windows stay on `v0.1.3`) and bumped `app/pubspec.yaml` to `0.1.4+5` for seamless in-place upgrades over `v0.1.3`.
+
 ## [v0.1.3] - 2026-12-16
 
 ### Added

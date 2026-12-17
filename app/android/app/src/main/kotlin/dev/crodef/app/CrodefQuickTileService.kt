@@ -64,7 +64,7 @@ class CrodefQuickTileService : TileService() {
     }
 
     private fun isHostSharingActive(): Boolean {
-        if (CrodefHostService.isRunning) {
+        if (CrodefHostService.isHostActive) {
             return true
         }
         if (!CrodefNativeBridge.isInitialized()) {

@@ -4,10 +4,13 @@
     <string name="documents_provider_label">Crodef</string>
     <string name="host_notification_channel_id">crodef_host_channel</string>
     <string name="host_notification_channel_name">Crodef File Sharing</string>
-    <string name="host_notification_channel_desc">Keeps LAN peer discovery and SSH/SFTP file sharing active while running in the background.</string>
+    <string name="host_notification_channel_desc">Keeps LAN peer discovery, file sharing, and mounted remote storage active while running in the background.</string>
     <string name="host_notification_title">Crodef Sharing Active</string>
+    <string name="mount_notification_title">Mounted Storage Active</string>
     <string name="host_notification_stop">Stop</string>
     <string name="quick_tile_label">Crodef Share</string>
     <string name="quick_tile_subtitle_on">Sharing active</string>
     <string name="quick_tile_subtitle_off">Tap to share</string>
+    <string name="mount_tile_label">Crodef Mount</string>
+    <string name="mount_tile_subtitle_off">Tap to mount</string>
 </resources>

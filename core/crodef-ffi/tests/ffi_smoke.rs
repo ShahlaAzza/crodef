@@ -811,3 +811,313 @@ fn ffi_sas_pairing_and_custom_saf_backend_hook() {
         assert_ok(&take_json(crodef_shutdown()));
     }
 }
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn send_loopback_http(port: u16, req: &str) -> std::io::Result<String> {
+    use std::io::{Read, Write};
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(std::time::Duration::from_secs(5)))?;
+    stream.write_all(req.as_bytes())?;
+    stream.flush()?;
+    let mut buf = String::new();
+    stream.read_to_string(&mut buf)?;
+    Ok(buf)
+}
+
+#[test]
+fn ffi_webdav_mount_info_serialization_and_options_input() {
+    let empty_opts: crodef_ffi::mounts::MountOptionsInput =
+        serde_json::from_str("{}").unwrap();
+    assert_eq!(empty_opts.webdav_port, None);
+    assert_eq!(empty_opts.webdav_auth_required, None);
+
+    let custom_opts: crodef_ffi::mounts::MountOptionsInput =
+        serde_json::from_str(r#"{"webdav_port":18080,"webdav_auth_required":false}"#).unwrap();
+    assert_eq!(custom_opts.webdav_port, Some(18080));
+    assert_eq!(custom_opts.webdav_auth_required, Some(false));
+
+    let desktop_info = crodef_ffi::mounts::MountInfo {
+        device_id: "dev-linux".into(),
+        device_name: "Workstation".into(),
+        location: "/home/user/Crodef/Workstation".into(),
+        mounted: true,
+        drive_letter: None,
+        mount_kind: Some("fuse3".into()),
+        webdav_url: None,
+        webdav_username: None,
+        webdav_password: None,
+    };
+    let desktop_json = serde_json::to_value(&desktop_info).unwrap();
+    assert_eq!(desktop_json["mount_kind"], "fuse3");
+    assert!(desktop_json.get("webdav_url").is_none());
+    assert!(desktop_json.get("webdav_username").is_none());
+    assert!(desktop_json.get("webdav_password").is_none());
+    assert!(desktop_json.get("drive_letter").is_none());
+
+    let webdav_info = crodef_ffi::mounts::MountInfo {
+        device_id: "dev-android".into(),
+        device_name: "Pixel".into(),
+        location: "http://127.0.0.1:28440/".into(),
+        mounted: true,
+        drive_letter: None,
+        mount_kind: Some("android_webdav".into()),
+        webdav_url: Some("http://127.0.0.1:28440/".into()),
+        webdav_username: Some("crodef".into()),
+        webdav_password: Some("AbCdEfGhIjKlMnOp".into()),
+    };
+    let webdav_json = serde_json::to_value(&webdav_info).unwrap();
+    assert_eq!(webdav_json["mount_kind"], "android_webdav");
+    assert_eq!(webdav_json["webdav_url"], "http://127.0.0.1:28440/");
+    assert_eq!(webdav_json["webdav_username"], "crodef");
+    assert_eq!(webdav_json["webdav_password"], "AbCdEfGhIjKlMnOp");
+}
+
+#[test]
+fn ffi_mount_peer_webdav_live_and_unmount_all() {
+    let _lock = FFI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let _guard = ShutdownGuard;
+
+    let node_dir = TempDir::new().unwrap();
+    let peer_dir = TempDir::new().unwrap();
+    let peer_share = peer_dir.path().join("docs");
+    std::fs::create_dir_all(&peer_share).unwrap();
+    std::fs::write(peer_share.join("readme.txt"), b"webdav-ffi-ok").unwrap();
+
+    // Start local node via C ABI and verify unmount_all() on empty mount table returns 0.
+    let init_cfg = serde_json::json!({
+        "data_dir": node_dir.path().join("state"),
+        "device_name": "WebDavTestNode",
+        "bind_ip": "127.0.0.1",
+        "advertise_ip": "127.0.0.1",
+        "sftp_port": 0,
+        "pair_port": 0,
+        "enable_mdns": false
+    });
+    unsafe {
+        assert_ok(&take_json(crodef_init(
+            cstr(&init_cfg.to_string()).as_ptr(),
+        )));
+    }
+    let node = CrodefNode::global().unwrap();
+    assert_eq!(node.unmount_all().unwrap(), 0);
+
+    // Pair node with Peer B's CrodefServer and exercise mount_peer_webdav live.
+    let peer_id = crodef_crypto::DeviceIdentity::generate();
+    let peer_trust = Arc::new(
+        crodef_crypto::FileTrustStore::open(
+            peer_dir.path().join(crodef_crypto::DEFAULT_TRUST_STORE_FILENAME),
+        )
+        .unwrap(),
+    );
+    let peer_pair_id = crodef_protocol::PairingIdentity::from_device_identity(
+        &peer_id,
+        "WebDavPeer",
+        crodef_types::OsType::Linux,
+        22440,
+    );
+
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let (mut pair_handle, pair_qr) = rt
+        .block_on(async {
+            let mut p_cfg =
+                crodef_protocol::PairingWindowConfig::new("127.0.0.1:0".parse().unwrap());
+            p_cfg.advertise_ip = Some("127.0.0.1".parse().unwrap());
+            crodef_protocol::PairingServer::open_qr(peer_pair_id, peer_trust.clone(), p_cfg).await
+        })
+        .unwrap();
+    unsafe {
+        assert_ok(&take_json(crodef_join_qr_pairing(
+            cstr(&pair_qr.to_uri()).as_ptr(),
+        )));
+    }
+    let _paired_node = rt.block_on(pair_handle.next_outcome()).unwrap().unwrap();
+    pair_handle.cancel();
+
+    let (peer_server, client, peer_dev_str) = rt.block_on(async {
+        let node_pub = crodef_crypto::DeviceIdentity::load_from_file(
+            node_dir
+                .path()
+                .join("state")
+                .join(crodef_crypto::DEFAULT_IDENTITY_FILENAME),
+        )
+        .unwrap();
+        let node_trust = Arc::new(
+            crodef_crypto::FileTrustStore::open(
+                node_dir
+                    .path()
+                    .join("state")
+                    .join(crodef_crypto::DEFAULT_TRUST_STORE_FILENAME),
+            )
+            .unwrap(),
+        );
+
+        let peer_shares = Arc::new(
+            crodef_vfs::ShareRegistry::open(
+                peer_dir.path().join(crodef_vfs::DEFAULT_SHARES_FILENAME),
+            )
+            .unwrap(),
+        );
+        peer_shares
+            .add_share(crodef_types::SharedFolder {
+                id: ShareId::new("dav_docs"),
+                name: "Docs".into(),
+                backend: crodef_types::ShareBackend::PosixPath(peer_share.clone()),
+                default_access: AccessLevel::ReadWrite,
+                per_device_access: BTreeMap::new(),
+                enabled: true,
+            })
+            .await
+            .unwrap();
+        let peer_vfs = Arc::new(crodef_vfs::VirtualFs::with_trust_store(
+            peer_shares,
+            peer_trust.clone(),
+        ));
+        let srv = crodef_protocol::CrodefServer::start(crodef_protocol::CrodefServerConfig::new(
+            "127.0.0.1:0".parse().unwrap(),
+            "WebDavPeer",
+            crodef_types::OsType::Linux,
+            *peer_id.seed_bytes(),
+            peer_trust.clone(),
+            peer_vfs,
+        ))
+        .await
+        .unwrap();
+        let sftp_addr = srv.local_addr();
+
+        let mut cfg = crodef_client::CrodefClientConfig::from_identity(
+            peer_id.device_id().clone(),
+            vec![sftp_addr],
+            &node_pub,
+            node_trust,
+        );
+        cfg.auto_reconnect = false;
+        let client: Arc<dyn crodef_types::RemoteFsClient> =
+            Arc::new(crodef_client::CrodefSftpClient::connect(cfg).await.unwrap());
+        (srv, client, peer_id.device_id().as_str().to_string())
+    });
+
+    // 1. Authenticated WebDAV mount via mount_peer_webdav helper.
+    let handle = rt
+        .block_on(crodef_ffi::mounts::mount_peer_webdav(
+            client.clone(),
+            "WebDavPeer",
+            crodef_ffi::mounts::MountOptionsInput {
+                webdav_port: Some(0),
+                webdav_auth_required: Some(true),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let info = crodef_ffi::mounts::webdav_mount_info(&peer_dev_str, "WebDavPeer", &handle);
+    assert!(info.mounted);
+    assert_eq!(info.mount_kind.as_deref(), Some("android_webdav"));
+    assert_eq!(info.location, handle.url());
+    assert!(info.location.starts_with("http://127.0.0.1:"));
+    let user = info.webdav_username.as_deref().unwrap();
+    let pass = info.webdav_password.as_deref().unwrap();
+    assert_eq!(user, "crodef");
+    assert_eq!(pass.len(), 16);
+
+    let unauth_resp = send_loopback_http(
+        handle.port(),
+        "OPTIONS / HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert!(unauth_resp.starts_with("HTTP/1.1 401 "), "{unauth_resp}");
+
+    let auth_header = encode_base64(format!("{user}:{pass}").as_bytes());
+    let auth_resp = send_loopback_http(
+        handle.port(),
+        &format!(
+            "GET /Docs/readme.txt HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Basic {auth_header}\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .unwrap();
+    assert!(auth_resp.starts_with("HTTP/1.1 200 "), "{auth_resp}");
+    assert!(auth_resp.ends_with("webdav-ffi-ok"), "{auth_resp}");
+
+    let closed_port = handle.port();
+    rt.block_on(handle.unmount()).unwrap();
+    assert!(
+        std::net::TcpStream::connect(("127.0.0.1", closed_port)).is_err(),
+        "WebDAV listener port {closed_port} should close after unmount"
+    );
+
+    // 2. Unauthenticated WebDAV mount omits credentials and responds to PROPFIND.
+    let noauth_handle = rt
+        .block_on(crodef_ffi::mounts::mount_peer_webdav(
+            client,
+            "WebDavPeer",
+            crodef_ffi::mounts::MountOptionsInput {
+                webdav_port: Some(0),
+                webdav_auth_required: Some(false),
+                ..Default::default()
+            },
+        ))
+        .unwrap();
+    let noauth_info =
+        crodef_ffi::mounts::webdav_mount_info(&peer_dev_str, "WebDavPeer", &noauth_handle);
+    assert_eq!(noauth_info.webdav_username, None);
+    assert_eq!(noauth_info.webdav_password, None);
+    let prop_resp = send_loopback_http(
+        noauth_handle.port(),
+        "PROPFIND / HTTP/1.1\r\nHost: 127.0.0.1\r\nDepth: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+    )
+    .unwrap();
+    assert!(prop_resp.starts_with("HTTP/1.1 207 "), "{prop_resp}");
+    assert!(prop_resp.contains("Docs"), "{prop_resp}");
+    rt.block_on(noauth_handle.unmount()).unwrap();
+
+    // 3. Test CrodefNode::unmount_all() with an active node mount when FUSE3 is available.
+    let env = crodef_ffi::mounts::query_desktop_env_status();
+    if env.fuse_supported && env.dev_fuse_available && env.fusermount3_available {
+        node.inject_discovered_peer(
+            &serde_json::json!({
+                "device_id": peer_dev_str,
+                "name": "WebDavPeer",
+                "os": "linux",
+                "ip": "127.0.0.1",
+                "sftp_port": peer_server.local_addr().port()
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let mnt_dir = node_dir.path().join("fuse_unmount_all");
+        let opts_json = serde_json::json!({ "mountpoint": mnt_dir }).to_string();
+        let mounted_info = node.mount_device(&peer_dev_str, Some(&opts_json)).unwrap();
+        assert!(mounted_info.mounted);
+        assert_eq!(mounted_info.mount_kind.as_deref(), Some("fuse3"));
+        assert_eq!(node.get_state_snapshot().unwrap().mounts.len(), 1);
+        assert_eq!(node.unmount_all().unwrap(), 1);
+        assert!(node.get_state_snapshot().unwrap().mounts.is_empty());
+        assert_eq!(node.unmount_all().unwrap(), 0);
+    }
+
+    peer_server.shutdown();
+    unsafe {
+        assert_ok(&take_json(crodef_shutdown()));
+    }
+}

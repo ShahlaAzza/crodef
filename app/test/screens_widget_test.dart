@@ -1,12 +1,12 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:crodef/main.dart';
 import 'package:crodef/models/models.dart';
 import 'package:crodef/screens/remote_browser_screen.dart';
 import 'package:crodef/services/platform_bridge.dart';
 import 'package:crodef/state/crodef_controller.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -92,13 +92,101 @@ void main() {
         platform: CrodefPlatform.android,
       );
       expect(find.text('Open in System Files'), findsNWidgets(2));
-      expect(find.byKey(const Key('mount_toggle_dev-phone-1')), findsNothing);
+      expect(find.byKey(const Key('mount_toggle_dev-phone-1')), findsOneWidget);
       expect(
         find.byKey(const Key('auto_mount_toggle_dev-phone-1')),
-        findsNothing,
+        findsOneWidget,
+      );
+      expect(
+        find.text('Mount target: System Files & Local WebDAV (127.0.0.1)'),
+        findsNWidgets(2),
       );
       expect(find.byKey(const Key('browse_files_dev-phone-1')), findsOneWidget);
       androidCtrl.dispose();
+    });
+
+    testWidgets('Android DevicesScreen mounts WebDAV, copies URL/credentials/auth URL, and pins shortcut', (
+      tester,
+    ) async {
+      final copiedTexts = <String>[];
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          final args = call.arguments as Map<Object?, Object?>;
+          copiedTexts.add(args['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(
+        () => messenger.setMockMethodCallHandler(SystemChannels.platform, null),
+      );
+
+      final backend = FakeCrodefBackend(
+        initialState: FakeCrodefBackend.defaultState().copyWith(),
+      );
+      final bridge = FakePlatformBridge(simulatedPlatform: CrodefPlatform.android);
+      final ctrl = await pumpCrodef(tester, backend: backend, bridge: bridge);
+      addTearDown(ctrl.dispose);
+
+      // Tap Mount chip on Android -> shows Mounted Storage panel with WebDAV info.
+      await tester.tap(find.byKey(const Key('mount_toggle_dev-phone-1')));
+      await tester.pumpAndSettle();
+
+      expect(backend.mountCalls, ['dev-phone-1']);
+      expect(bridge.notifyMountsChangedCalls, [1]);
+      expect(
+        find.byKey(const Key('android_mounted_panel_dev-phone-1')),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Mounted in System Files & Local WebDAV'),
+        findsOneWidget,
+      );
+      expect(find.text('http://127.0.0.1:42440/'), findsOneWidget);
+      expect(find.text('crodef'), findsOneWidget);
+      expect(find.text('••••••••••••'), findsOneWidget);
+
+      // Drag slightly up so the Mounted Storage buttons are clear of the bottom-right FAB.
+      final devicesScrollable = find.byType(Scrollable).first;
+      await tester.drag(devicesScrollable, const Offset(0, -180));
+      await tester.pumpAndSettle();
+
+      // Toggle password visibility.
+      await tester.tap(find.byKey(const Key('toggle_webdav_pass_dev-phone-1')));
+      await tester.pumpAndSettle();
+      expect(find.text('testpass1234abcd'), findsOneWidget);
+
+      // Copy URL, Copy Password, Copy Auth URL.
+      await tester.tap(find.byKey(const Key('copy_webdav_url_dev-phone-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const Key('copy_webdav_pass_dev-phone-1')));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const Key('copy_webdav_auth_url_dev-phone-1')),
+      );
+      await tester.pumpAndSettle();
+      expect(copiedTexts, [
+        'http://127.0.0.1:42440/',
+        'testpass1234abcd',
+        'http://crodef:testpass1234abcd@127.0.0.1:42440/',
+      ]);
+
+      // Pin Home Shortcut button.
+      await tester.tap(find.byKey(const Key('pin_shortcut_dev-phone-1')));
+      await tester.pumpAndSettle();
+      expect(bridge.pinDeviceShortcutCalls, [('dev-phone-1', 'Pixel-9')]);
+
+      // Toggle Auto-mount chip.
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('auto_mount_toggle_dev-win-1')),
+        120,
+        scrollable: devicesScrollable,
+      );
+      await tester.tap(find.byKey(const Key('auto_mount_toggle_dev-win-1')));
+      await tester.pumpAndSettle();
+      expect(ctrl.isAutoMountEnabled('dev-win-1'), isTrue);
     });
 
     testWidgets('toggles auto-mount chip and browses/downloads remote files', (
@@ -471,6 +559,44 @@ void main() {
       await tester.tap(find.byKey(const Key('all_files_access_switch')));
       await tester.pumpAndSettle();
       expect(androidBridge.requestAllFilesCalls, 1);
+
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('android_mount_settings_card')),
+        180,
+        scrollable: androidSettingsScroll,
+      );
+      expect(
+        find.text('Android Mounted Storage (System Files & WebDAV)'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('http://127.0.0.1:<port>/'),
+        findsOneWidget,
+      );
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('android_only_mounted_switch')),
+        120,
+        scrollable: androidSettingsScroll,
+      );
+      await tester.tap(find.byKey(const Key('android_only_mounted_switch')));
+      await tester.pumpAndSettle();
+      expect(androidCtrl.androidOnlyShowMounted, isFalse);
+
+      await scrollAndReveal(
+        tester,
+        find.byKey(const Key('android_webdav_auth_switch')),
+        120,
+        scrollable: androidSettingsScroll,
+      );
+      await tester.tap(find.byKey(const Key('android_webdav_auth_switch')));
+      await tester.pumpAndSettle();
+      expect(androidCtrl.androidWebdavAuthRequired, isFalse);
+      expect(androidBridge.setAndroidMountPrefsCalls, [
+        (false, null),
+        (null, false),
+      ]);
       androidCtrl.dispose();
 
       final winBackend = FakeCrodefBackend(

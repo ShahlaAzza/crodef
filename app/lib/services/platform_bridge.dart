@@ -45,6 +45,23 @@ class BackgroundServiceStatus {
   final bool lingerEnabled;
 }
 
+/// Android mounted storage preferences persisted via `MainActivity.kt`.
+class AndroidMountPrefs {
+  const AndroidMountPrefs({
+    this.onlyShowMounted = true,
+    this.webdavAuthRequired = true,
+  });
+
+  factory AndroidMountPrefs.fromMap(Map<Object?, Object?> map) =>
+      AndroidMountPrefs(
+        onlyShowMounted: (map['onlyShowMounted'] as bool?) ?? true,
+        webdavAuthRequired: (map['webdavAuthRequired'] as bool?) ?? true,
+      );
+
+  final bool onlyShowMounted;
+  final bool webdavAuthRequired;
+}
+
 /// Launches an external process; returns `true` when it started successfully.
 typedef ProcessLauncher = Future<bool> Function(
   String executable,
@@ -104,6 +121,9 @@ abstract class PlatformBridge {
   /// Desktop FUSE3 / WinFsp mounts are available.
   bool get supportsDesktopMounts => isDesktop;
 
+  /// Peer mounts are available (desktop FUSE3/WinFsp or Android System Files + WebDAV).
+  bool get supportsMounts => isDesktop || isAndroid;
+
   /// System tray + minimize-to-tray are available.
   bool get supportsTray => isDesktop;
 
@@ -148,6 +168,27 @@ abstract class PlatformBridge {
   /// Android `NsdManager` discovery (desktop uses mDNS inside Rust core).
   Future<bool> startDiscovery() async => false;
   Future<bool> stopDiscovery() async => false;
+
+  /// Android only: notifies System Files, Quick Tile, and foreground service of mount count changes.
+  Future<bool> notifyMountsChanged(int mountedCount) async => false;
+
+  /// Android only: reads native mounted storage preferences.
+  Future<AndroidMountPrefs> getAndroidMountPrefs() async =>
+      const AndroidMountPrefs();
+
+  /// Android only: updates native mounted storage preferences.
+  Future<AndroidMountPrefs> setAndroidMountPrefs({
+    bool? onlyShowMounted,
+    bool? webdavAuthRequired,
+  }) async =>
+      const AndroidMountPrefs();
+
+  /// Android only: requests pinning a home-screen shortcut for [deviceId].
+  Future<bool> pinDeviceShortcut({
+    required String deviceId,
+    required String deviceName,
+  }) async =>
+      false;
 
   /// Windows: launches the elevated Private-profile firewall helper.
   Future<bool> launchFirewallHelper(String command) async => false;
@@ -285,6 +326,54 @@ class AndroidPlatformBridge extends PlatformBridge {
   @override
   Future<bool> stopDiscovery() async =>
       (await _invoke<bool>('stopNsdDiscovery')) ?? false;
+
+  @override
+  Future<bool> notifyMountsChanged(int mountedCount) async =>
+      (await _invoke<bool>(
+        'notifyMountsChanged',
+        {'mountedCount': mountedCount < 0 ? 0 : mountedCount},
+      )) ??
+      false;
+
+  @override
+  Future<AndroidMountPrefs> getAndroidMountPrefs() async {
+    final res = await _invoke<Map<Object?, Object?>>('getAndroidMountPrefs');
+    if (res == null) return const AndroidMountPrefs();
+    return AndroidMountPrefs.fromMap(res);
+  }
+
+  @override
+  Future<AndroidMountPrefs> setAndroidMountPrefs({
+    bool? onlyShowMounted,
+    bool? webdavAuthRequired,
+  }) async {
+    final args = <String, Object?>{
+      'onlyShowMounted': ?onlyShowMounted,
+      'webdavAuthRequired': ?webdavAuthRequired,
+    };
+    final res = await _invoke<Map<Object?, Object?>>(
+      'setAndroidMountPrefs',
+      args,
+    );
+    if (res == null) {
+      return AndroidMountPrefs(
+        onlyShowMounted: onlyShowMounted ?? true,
+        webdavAuthRequired: webdavAuthRequired ?? true,
+      );
+    }
+    return AndroidMountPrefs.fromMap(res);
+  }
+
+  @override
+  Future<bool> pinDeviceShortcut({
+    required String deviceId,
+    required String deviceName,
+  }) async =>
+      (await _invoke<bool>(
+        'pinDeviceShortcut',
+        {'deviceId': deviceId, 'deviceName': deviceName},
+      )) ??
+      false;
 }
 
 /// Linux bridge: `xdg-open ~/Crodef/<Device>`, GTK folder picker, and `systemd --user` control.

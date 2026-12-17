@@ -55,6 +55,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         if (ctrl.platform.isAndroid) ...[
           const SizedBox(height: 12),
           _buildAndroidStorageCard(context, ctrl),
+          const SizedBox(height: 12),
+          _buildAndroidMountedStorageCard(context, ctrl),
         ],
         const SizedBox(height: 12),
         _buildTrustedRevokeCard(context, ctrl, state),
@@ -325,6 +327,62 @@ class _SettingsScreenState extends State<SettingsScreen> {
               ),
               value: ctrl.hasAllFilesAccess,
               onChanged: (_) => ctrl.requestAllFilesAccess(),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildAndroidMountedStorageCard(
+    BuildContext context,
+    CrodefController ctrl,
+  ) {
+    final theme = Theme.of(context);
+    return Card(
+      key: const Key('android_mount_settings_card'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Android Mounted Storage (System Files & WebDAV)',
+              style: theme.textTheme.titleMedium?.copyWith(
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Mounted peers appear in Android System Files and at '
+              'http://127.0.0.1:<port>/ for Material Files, Solid Explorer, '
+              'MiXplorer, and VLC.',
+              style: theme.textTheme.bodySmall,
+            ),
+            SwitchListTile(
+              key: const Key('android_only_mounted_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Only show mounted devices in System Files'),
+              subtitle: Text(
+                ctrl.androidOnlyShowMounted
+                    ? 'Only mounted devices appear in the System Files sidebar'
+                    : 'All paired devices appear in System Files',
+              ),
+              value: ctrl.androidOnlyShowMounted,
+              onChanged: ctrl.busy ? null : ctrl.setAndroidOnlyShowMounted,
+            ),
+            const Divider(),
+            SwitchListTile(
+              key: const Key('android_webdav_auth_switch'),
+              contentPadding: EdgeInsets.zero,
+              title: const Text('Protect local WebDAV with password'),
+              subtitle: Text(
+                ctrl.androidWebdavAuthRequired
+                    ? 'Generates per-mount HTTP Basic credentials (recommended)'
+                    : 'Local apps can access mounted WebDAV URLs without a password',
+              ),
+              value: ctrl.androidWebdavAuthRequired,
+              onChanged: ctrl.busy ? null : ctrl.setAndroidWebdavAuthRequired,
             ),
           ],
         ),

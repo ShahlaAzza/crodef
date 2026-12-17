@@ -33,6 +33,8 @@ class CrodefController extends ChangeNotifier {
 
   bool _hasAllFilesAccess = false;
   int _androidIdleTimeoutMinutes = 15;
+  bool _androidOnlyShowMounted = true;
+  bool _androidWebdavAuthRequired = true;
   BackgroundServiceStatus _backgroundServiceStatus =
       const BackgroundServiceStatus.unsupported();
 
@@ -58,6 +60,8 @@ class CrodefController extends ChangeNotifier {
 
   bool get hasAllFilesAccess => _hasAllFilesAccess;
   int get androidIdleTimeoutMinutes => _androidIdleTimeoutMinutes;
+  bool get androidOnlyShowMounted => _androidOnlyShowMounted;
+  bool get androidWebdavAuthRequired => _androidWebdavAuthRequired;
   BackgroundServiceStatus get backgroundServiceStatus =>
       _backgroundServiceStatus;
   bool get isHostServiceManaged =>
@@ -116,6 +120,9 @@ class CrodefController extends ChangeNotifier {
           }
         }
         _hasAllFilesAccess = await platform.hasAllFilesAccess();
+        final mountPrefs = await platform.getAndroidMountPrefs();
+        _androidOnlyShowMounted = mountPrefs.onlyShowMounted;
+        _androidWebdavAuthRequired = mountPrefs.webdavAuthRequired;
         await platform.startDiscovery();
       }
 
@@ -154,8 +161,9 @@ class CrodefController extends ChangeNotifier {
             await refreshState(silent: true);
           }
         }
-        await _autoMountEligibleDevices();
       }
+
+      await _autoMountEligibleDevices();
 
       if (startPolling && !_disposed) {
         _pollTimer?.cancel();
@@ -271,7 +279,7 @@ class CrodefController extends ChangeNotifier {
     }
   }
 
-  /// Enables or disables automatic desktop mounting for [deviceId] when online.
+  /// Enables or disables automatic mounting for [deviceId] when online.
   Future<void> setAutoMountEnabled(String deviceId, bool enabled) async {
     if (enabled) {
       _autoMountDeviceIds.add(deviceId);
@@ -286,7 +294,7 @@ class CrodefController extends ChangeNotifier {
   }
 
   Future<void> _autoMountEligibleDevices() async {
-    if (_disposed || !platform.supportsDesktopMounts) return;
+    if (_disposed || !platform.supportsMounts) return;
     final st = _state;
     if (st == null) return;
     final toMount = <String>[];
@@ -698,16 +706,91 @@ class CrodefController extends ChangeNotifier {
 
   // ---- Devices & Mounts -----------------------------------------------------
 
+  int get _activeMountCount =>
+      (_state?.mounts ?? const <MountInfo>[])
+          .where((m) => m.mounted)
+          .length;
+
+  Future<void> _notifyAndroidMountsChangedIfNeeded() async {
+    if (!platform.isAndroid) return;
+    try {
+      await platform.notifyMountsChanged(_activeMountCount);
+    } catch (_) {
+      // Best-effort sync to Android DocumentsProvider, Quick Tile, and HostService.
+    }
+  }
+
+  Future<void> setAndroidOnlyShowMounted(bool value) async {
+    if (!platform.isAndroid) return;
+    try {
+      final updated = await platform.setAndroidMountPrefs(
+        onlyShowMounted: value,
+      );
+      _androidOnlyShowMounted = updated.onlyShowMounted;
+      _androidWebdavAuthRequired = updated.webdavAuthRequired;
+      _statusMessage = value
+          ? 'System Files will show only mounted devices'
+          : 'System Files will show all paired devices';
+    } catch (e) {
+      _errorMessage = e.toString();
+    }
+    _notify();
+  }
+
+  Future<void> setAndroidWebdavAuthRequired(bool value) async {
+    if (!platform.isAndroid) return;
+    try {
+      final updated = await platform.setAndroidMountPrefs(
+        webdavAuthRequired: value,
+      );
+      _androidOnlyShowMounted = updated.onlyShowMounted;
+      _androidWebdavAuthRequired = updated.webdavAuthRequired;
+      _statusMessage = value
+          ? 'Local WebDAV password protection enabled (applies to new mounts)'
+          : 'Local WebDAV password protection disabled (applies to new mounts)';
+    } catch (e) {
+      _errorMessage = e.toString();
+    }
+    _notify();
+  }
+
+  Future<bool> pinDeviceShortcut(TrustedDevice device) async {
+    if (!platform.isAndroid) return false;
+    try {
+      final ok = await platform.pinDeviceShortcut(
+        deviceId: device.id,
+        deviceName: device.name,
+      );
+      if (ok) {
+        _statusMessage = 'Home shortcut requested for ${device.name}';
+      } else {
+        _errorMessage =
+            'Home screen shortcuts are not supported by this launcher';
+      }
+      _notify();
+      return ok;
+    } catch (e) {
+      _errorMessage = e.toString();
+      _notify();
+      return false;
+    }
+  }
+
   Future<MountInfo?> mountDevice(
     String deviceId, {
     MountOptions? options,
   }) async {
     MountInfo? mount;
     await _runBusy(() async {
-      final res = await backend.mountDevice(deviceId, options);
+      final effectiveOptions = options ??
+          (platform.isAndroid
+              ? MountOptions(webdavAuthRequired: _androidWebdavAuthRequired)
+              : null);
+      final res = await backend.mountDevice(deviceId, effectiveOptions);
       if (res.isOk) {
         mount = res.dataOrNull;
         await refreshState(silent: true);
+        await _notifyAndroidMountsChangedIfNeeded();
         _statusMessage = 'Mounted at ${mount!.location}';
         return true;
       }
@@ -724,23 +807,28 @@ class CrodefController extends ChangeNotifier {
           return false;
         }
         await refreshState(silent: true);
+        await _notifyAndroidMountsChangedIfNeeded();
         _statusMessage = 'Device unmounted';
         return true;
       });
 
-  /// Opens [device] in the OS native file explorer (auto-mounting on Desktop if needed).
+  /// Opens [device] in the OS native file explorer (auto-mounting if needed).
   Future<bool> openDeviceFiles(TrustedDevice device) => _runBusy(() async {
         String? location = _state?.mountFor(device.id)?.location;
-        if (platform.supportsDesktopMounts) {
+        if (platform.supportsMounts) {
           final existing = _state?.mountFor(device.id);
           if (existing == null || !existing.mounted) {
-            final res = await backend.mountDevice(device.id);
+            final opts = platform.isAndroid
+                ? MountOptions(webdavAuthRequired: _androidWebdavAuthRequired)
+                : null;
+            final res = await backend.mountDevice(device.id, opts);
             if (!res.isOk) {
               _errorMessage = res.errorOrNull?.message;
               return false;
             }
             location = res.dataOrNull?.location;
             await refreshState(silent: true);
+            await _notifyAndroidMountsChangedIfNeeded();
           }
         }
         final ok = await platform.openDeviceFiles(
@@ -780,6 +868,7 @@ class CrodefController extends ChangeNotifier {
           await _saveAutoMountPrefs();
         }
         await refreshState(silent: true);
+        await _notifyAndroidMountsChangedIfNeeded();
         await _restartBackgroundServiceIfActive();
         _statusMessage = 'Device trust revoked';
         return true;

@@ -17,8 +17,8 @@ import android.util.Log
 import org.json.JSONObject
 
 /**
- * Android 14+ Foreground Service keeping the Crodef SSH2/SFTP host daemon and LAN discovery
- * active even when the Flutter UI is closed.
+ * Android 14+ Foreground Service keeping Crodef SSH2/SFTP host sharing and/or active client
+ * mounts (System Files + local WebDAV bridge) alive even when the Flutter UI is closed.
  */
 class CrodefHostService : Service() {
 
@@ -27,17 +27,26 @@ class CrodefHostService : Service() {
     private var idleTimeoutMs: Long = 0L
     private var lastActivityElapsedMs: Long = 0L
     private var running: Boolean = false
+    private var hostActive: Boolean = false
+    private var mountedCount: Int = 0
 
     companion object {
         private const val TAG = "CrodefHostService"
         private const val NOTIFICATION_ID = 22440
         const val ACTION_START_HOST = "dev.crodef.app.action.START_HOST"
         const val ACTION_STOP_HOST = "dev.crodef.app.action.STOP_HOST"
+        const val ACTION_SYNC_MOUNTS = "dev.crodef.app.action.SYNC_MOUNTS"
+        const val ACTION_STOP_ALL = "dev.crodef.app.action.STOP_ALL"
         const val EXTRA_IDLE_TIMEOUT_MS = "idle_timeout_ms"
+        const val EXTRA_MOUNTED_COUNT = "mounted_count"
         private const val POLL_INTERVAL_MS = 10_000L
 
         @Volatile
         var isRunning: Boolean = false
+            private set
+
+        @Volatile
+        var isHostActive: Boolean = false
             private set
 
         fun start(context: Context, idleTimeoutMs: Long = 0L) {
@@ -45,11 +54,7 @@ class CrodefHostService : Service() {
                 action = ACTION_START_HOST
                 putExtra(EXTRA_IDLE_TIMEOUT_MS, idleTimeoutMs)
             }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
-            }
+            startForegroundCompatStatic(context, intent)
         }
 
         fun stop(context: Context) {
@@ -63,27 +68,68 @@ class CrodefHostService : Service() {
             runCatching { context.startService(intent) }
                 .onFailure { context.stopService(Intent(context, CrodefHostService::class.java)) }
         }
+
+        fun syncMounts(context: Context, mountedCount: Int) {
+            val count = mountedCount.coerceAtLeast(0)
+            if (count == 0 && !isRunning) {
+                return
+            }
+            val intent = Intent(context, CrodefHostService::class.java).apply {
+                action = ACTION_SYNC_MOUNTS
+                putExtra(EXTRA_MOUNTED_COUNT, count)
+            }
+            if (count > 0 && !isRunning) {
+                startForegroundCompatStatic(context, intent)
+            } else {
+                runCatching { context.startService(intent) }
+                    .onFailure {
+                        if (count > 0) {
+                            startForegroundCompatStatic(context, intent)
+                        }
+                    }
+            }
+        }
+
+        private fun startForegroundCompatStatic(context: Context, intent: Intent) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
     }
 
     private val monitorRunnable = object : Runnable {
         override fun run() {
             if (!running) return
-            val state = runCatching { JSONObject(CrodefNativeBridge.nativeGetStateJson()) }
-                .getOrNull()
-                ?.optJSONObject("data")
+            val state = queryStateData()
             val connectedCount = state?.optJSONArray("connected_devices")?.length() ?: 0
-            updateNotification(connectedCount)
+            mountedCount = countActiveMounts(state)
 
-            if (connectedCount > 0) {
-                lastActivityElapsedMs = SystemClock.elapsedRealtime()
-            } else if (idleTimeoutMs > 0L) {
-                val idleFor = SystemClock.elapsedRealtime() - lastActivityElapsedMs
-                if (idleFor >= idleTimeoutMs) {
-                    Log.i(TAG, "Idle timeout elapsed ($idleFor ms); stopping host service")
-                    stopHostAndSelf()
-                    return
+            if (hostActive) {
+                if (connectedCount > 0) {
+                    lastActivityElapsedMs = SystemClock.elapsedRealtime()
+                } else if (idleTimeoutMs > 0L) {
+                    val idleFor = SystemClock.elapsedRealtime() - lastActivityElapsedMs
+                    if (idleFor >= idleTimeoutMs) {
+                        Log.i(TAG, "Idle timeout elapsed ($idleFor ms); stopping host sharing")
+                        stopHostOnly()
+                        if (mountedCount == 0) {
+                            stopAllAndSelf()
+                            return
+                        }
+                        val helper = nsdHelper ?: CrodefNsdHelper(this@CrodefHostService).also { nsdHelper = it }
+                        helper.startDiscovery()
+                    }
                 }
             }
+
+            if (!hostActive && mountedCount == 0) {
+                stopAllAndSelf()
+                return
+            }
+
+            updateNotification(connectedCount)
             handler.postDelayed(this, POLL_INTERVAL_MS)
         }
     }
@@ -96,81 +142,205 @@ class CrodefHostService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP_HOST) {
-            stopHostAndSelf()
-            return START_NOT_STICKY
-        }
+        when (intent?.action) {
+            ACTION_STOP_ALL -> {
+                stopAllAndSelf()
+                return START_NOT_STICKY
+            }
 
-        if (intent?.hasExtra(EXTRA_IDLE_TIMEOUT_MS) == true) {
-            idleTimeoutMs = intent.getLongExtra(EXTRA_IDLE_TIMEOUT_MS, 0L).coerceAtLeast(0L)
-        }
+            ACTION_STOP_HOST -> {
+                if (!CrodefNativeBridge.ensureInitialized(this)) {
+                    stopAllAndSelf()
+                    return START_NOT_STICKY
+                }
+                stopHostOnly()
+                mountedCount = CrodefNativeBridge.activeMountCount()
+                if (mountedCount > 0) {
+                    val helper = nsdHelper ?: CrodefNsdHelper(this).also { nsdHelper = it }
+                    helper.startDiscovery()
+                    ensureRunningForeground(queryConnectedCount())
+                    return START_STICKY
+                }
+                stopAllAndSelf()
+                return START_NOT_STICKY
+            }
 
-        if (!CrodefNativeBridge.ensureInitialized(this)) {
-            Log.e(TAG, "Failed to initialize CrodefNativeBridge; stopping CrodefHostService")
-            stopSelf()
-            return START_NOT_STICKY
-        }
+            ACTION_SYNC_MOUNTS -> {
+                if (!CrodefNativeBridge.ensureInitialized(this)) {
+                    if (!running) {
+                        stopForegroundAndSelfSafe()
+                    }
+                    return START_NOT_STICKY
+                }
+                val nativeCount = CrodefNativeBridge.activeMountCount()
+                val extraCount = if (intent.hasExtra(EXTRA_MOUNTED_COUNT)) {
+                    intent.getIntExtra(EXTRA_MOUNTED_COUNT, 0).coerceAtLeast(0)
+                } else {
+                    nativeCount
+                }
+                mountedCount = if (nativeCount > 0) nativeCount else extraCount
 
-        val notification = buildNotification(0)
-        startForegroundCompat(notification)
+                if (mountedCount > 0 || hostActive) {
+                    val helper = nsdHelper ?: CrodefNsdHelper(this).also { nsdHelper = it }
+                    if (mountedCount > 0) {
+                        helper.startDiscovery()
+                    } else {
+                        helper.stopDiscovery()
+                    }
+                    ensureRunningForeground(queryConnectedCount())
+                    return START_STICKY
+                }
+                stopForegroundAndSelfSafe()
+                return START_NOT_STICKY
+            }
 
-        val startRes = runCatching { CrodefNativeBridge.nativeStartHost() }.getOrNull()
-        val hostJson = startRes?.let { runCatching { JSONObject(it) }.getOrNull() }
-        if (hostJson?.optBoolean("ok", false) != true) {
-            Log.e(TAG, "nativeStartHost failed: $startRes")
-        }
+            else -> {
+                if (intent?.hasExtra(EXTRA_IDLE_TIMEOUT_MS) == true) {
+                    idleTimeoutMs = intent.getLongExtra(EXTRA_IDLE_TIMEOUT_MS, 0L).coerceAtLeast(0L)
+                }
 
-        val stateData = runCatching { JSONObject(CrodefNativeBridge.nativeGetStateJson()) }
-            .getOrNull()
-            ?.optJSONObject("data")
-        if (stateData != null) {
-            val deviceId = stateData.optString("device_id")
-            val deviceName = stateData.optString("device_name", "Android")
-            val sftpPort = stateData.optInt("sftp_port", 22440)
-            val pairPort = stateData.optInt("pair_port", 0)
-            if (deviceId.isNotEmpty()) {
-                val helper = nsdHelper ?: CrodefNsdHelper(this).also { nsdHelper = it }
-                helper.registerService(deviceId, deviceName, sftpPort, pairPort)
+                if (!CrodefNativeBridge.ensureInitialized(this)) {
+                    Log.e(TAG, "Failed to initialize CrodefNativeBridge; stopping CrodefHostService")
+                    stopForegroundAndSelfSafe()
+                    return START_NOT_STICKY
+                }
+
+                hostActive = true
+                isHostActive = true
+                mountedCount = CrodefNativeBridge.activeMountCount()
+                ensureRunningForeground(0)
+
+                val startRes = runCatching { CrodefNativeBridge.nativeStartHost() }.getOrNull()
+                val hostJson = startRes?.let { runCatching { JSONObject(it) }.getOrNull() }
+                if (hostJson?.optBoolean("ok", false) != true) {
+                    Log.e(TAG, "nativeStartHost failed: $startRes")
+                }
+
+                val stateData = queryStateData()
+                if (stateData != null) {
+                    val deviceId = stateData.optString("device_id")
+                    val deviceName = stateData.optString("device_name", "Android")
+                    val sftpPort = stateData.optInt("sftp_port", 22440)
+                    val pairPort = stateData.optInt("pair_port", 0)
+                    if (deviceId.isNotEmpty()) {
+                        val helper = nsdHelper ?: CrodefNsdHelper(this).also { nsdHelper = it }
+                        helper.registerService(deviceId, deviceName, sftpPort, pairPort)
+                        if (mountedCount > 0) {
+                            helper.startDiscovery()
+                        }
+                    }
+                }
+
+                lastActivityElapsedMs = SystemClock.elapsedRealtime()
+                val connected = stateData?.optJSONArray("connected_devices")?.length() ?: 0
+                updateNotification(connected)
+                refreshQuickTiles()
+                return START_STICKY
             }
         }
-
-        lastActivityElapsedMs = SystemClock.elapsedRealtime()
-        if (!running) {
-            running = true
-            isRunning = true
-            CrodefQuickTileService.requestListeningState(this)
-            handler.removeCallbacks(monitorRunnable)
-            handler.postDelayed(monitorRunnable, POLL_INTERVAL_MS)
-        }
-
-        return START_STICKY
     }
 
     override fun onDestroy() {
         running = false
         isRunning = false
+        hostActive = false
+        isHostActive = false
         handler.removeCallbacks(monitorRunnable)
         nsdHelper?.stopAll()
         nsdHelper = null
         if (CrodefNativeBridge.isInitialized()) {
             runCatching { CrodefNativeBridge.nativeStopHost() }
         }
-        CrodefQuickTileService.requestListeningState(this)
+        refreshQuickTiles()
         super.onDestroy()
     }
 
-    private fun stopHostAndSelf() {
+    private fun stopHostOnly() {
+        hostActive = false
+        isHostActive = false
+        nsdHelper?.unregisterService()
+        if (CrodefNativeBridge.isInitialized()) {
+            runCatching { CrodefNativeBridge.nativeStopHost() }
+        }
+        refreshQuickTiles()
+    }
+
+    private fun stopAllAndSelf() {
         running = false
         isRunning = false
+        hostActive = false
+        isHostActive = false
+        mountedCount = 0
         handler.removeCallbacks(monitorRunnable)
         nsdHelper?.stopAll()
         nsdHelper = null
         if (CrodefNativeBridge.isInitialized()) {
             runCatching { CrodefNativeBridge.nativeStopHost() }
+            runCatching { CrodefNativeBridge.nativeUnmountAll() }
+            runCatching { CrodefNativeBridge.notifyRootsChanged(this) }
         }
-        CrodefQuickTileService.requestListeningState(this)
+        refreshQuickTiles()
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+    }
+
+    private fun stopForegroundAndSelfSafe() {
+        if (!running) {
+            startForegroundCompat(buildNotification(0))
+        }
+        running = false
+        isRunning = false
+        hostActive = false
+        isHostActive = false
+        mountedCount = 0
+        handler.removeCallbacks(monitorRunnable)
+        nsdHelper?.stopAll()
+        nsdHelper = null
+        refreshQuickTiles()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
+    private fun ensureRunningForeground(connectedCount: Int) {
+        val notification = buildNotification(connectedCount)
+        if (!running) {
+            startForegroundCompat(notification)
+            running = true
+            isRunning = true
+            handler.removeCallbacks(monitorRunnable)
+            handler.postDelayed(monitorRunnable, POLL_INTERVAL_MS)
+        } else {
+            updateNotification(connectedCount)
+        }
+        refreshQuickTiles()
+    }
+
+    private fun refreshQuickTiles() {
+        CrodefQuickTileService.requestListeningState(this)
+        CrodefMountTileService.requestListeningState(this)
+    }
+
+    private fun queryStateData(): JSONObject? {
+        if (!CrodefNativeBridge.isInitialized()) return null
+        return runCatching { JSONObject(CrodefNativeBridge.nativeGetStateJson()) }
+            .getOrNull()
+            ?.optJSONObject("data")
+    }
+
+    private fun queryConnectedCount(): Int {
+        return queryStateData()?.optJSONArray("connected_devices")?.length() ?: 0
+    }
+
+    private fun countActiveMounts(state: JSONObject?): Int {
+        val mounts = state?.optJSONArray("mounts") ?: return 0
+        var count = 0
+        for (i in 0 until mounts.length()) {
+            val mount = mounts.optJSONObject(i) ?: continue
+            if (mount.optBoolean("mounted", false)) {
+                count++
+            }
+        }
+        return count
     }
 
     private fun startForegroundCompat(notification: Notification) {
@@ -238,7 +408,7 @@ class CrodefHostService : Service() {
         )
 
         val stopIntent = Intent(this, CrodefHostService::class.java).apply {
-            action = ACTION_STOP_HOST
+            action = ACTION_STOP_ALL
         }
         val stopPendingIntent = PendingIntent.getService(
             this,
@@ -247,8 +417,18 @@ class CrodefHostService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val deviceLabel = if (connectedDevices == 1) "device" else "devices"
-        val contentText = "${getString(R.string.host_notification_title)} \u2022 $connectedDevices $deviceLabel"
+        val connLabel = if (connectedDevices == 1) "device" else "devices"
+        val mountLabel = if (mountedCount == 1) "device" else "devices"
+        val contentText = when {
+            hostActive && mountedCount > 0 ->
+                "Sharing ($connectedDevices $connLabel) \u2022 $mountedCount mounted"
+            hostActive ->
+                "${getString(R.string.host_notification_title)} \u2022 $connectedDevices $connLabel"
+            mountedCount > 0 ->
+                "${getString(R.string.mount_notification_title)} \u2022 $mountedCount $mountLabel"
+            else -> getString(R.string.host_notification_title)
+        }
+
         return Notification.Builder(this, channelId)
             .setSmallIcon(R.drawable.ic_crodef_notification)
             .setContentTitle(getString(R.string.app_name))

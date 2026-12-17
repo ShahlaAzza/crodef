@@ -1,0 +1,25 @@
+[package]
+name = "crodef-webdav"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+description = "Loopback HTTP/1.1 WebDAV server bridging Crodef RemoteFsClient sessions."
+
+[dependencies]
+crodef-types.workspace = true
+tokio.workspace = true
+bytes.workspace = true
+base64.workspace = true
+rand.workspace = true
+subtle.workspace = true
+tracing.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+crodef-crypto.workspace = true
+crodef-vfs.workspace = true
+crodef-protocol.workspace = true
+crodef-client.workspace = true
+tempfile.workspace = true

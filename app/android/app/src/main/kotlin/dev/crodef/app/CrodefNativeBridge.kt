@@ -96,6 +96,45 @@ object CrodefNativeBridge {
         context.applicationContext.contentResolver.notifyChange(childrenUri, null)
     }
 
+    fun activeMountCount(): Int {
+        if (!initialized) return 0
+        val stateData = runCatching { JSONObject(nativeGetStateJson()) }
+            .getOrNull()
+            ?.optJSONObject("data") ?: return 0
+        val mounts = stateData.optJSONArray("mounts") ?: return 0
+        var count = 0
+        for (i in 0 until mounts.length()) {
+            val mount = mounts.optJSONObject(i) ?: continue
+            if (mount.optBoolean("mounted", false)) {
+                count++
+            }
+        }
+        return count
+    }
+
+    fun isDeviceMounted(deviceId: String): Boolean {
+        if (!initialized || deviceId.isBlank()) return false
+        val stateData = runCatching { JSONObject(nativeGetStateJson()) }
+            .getOrNull()
+            ?.optJSONObject("data") ?: return false
+        val mounts = stateData.optJSONArray("mounts") ?: return false
+        for (i in 0 until mounts.length()) {
+            val mount = mounts.optJSONObject(i) ?: continue
+            if (mount.optString("device_id") == deviceId && mount.optBoolean("mounted", false)) {
+                return true
+            }
+        }
+        return false
+    }
+
+    fun syncMountState(context: Context) {
+        val appContext = context.applicationContext
+        val count = activeMountCount()
+        notifyRootsChanged(appContext)
+        CrodefMountTileService.requestListeningState(appContext)
+        CrodefHostService.syncMounts(appContext, count)
+    }
+
     @JvmStatic
     private external fun nativeInit(dataDir: String, deviceName: String, sdkInt: Int): String
 
@@ -122,6 +161,15 @@ object CrodefNativeBridge {
 
     @JvmStatic
     external fun nativeListTrustedDevices(): String
+
+    @JvmStatic
+    external fun nativeMountDevice(deviceId: String, optsJson: String?): String
+
+    @JvmStatic
+    external fun nativeUnmountDevice(deviceId: String): String
+
+    @JvmStatic
+    external fun nativeUnmountAll(): String
 
     @JvmStatic
     external fun nativeClientStat(deviceId: String, vpath: String): String

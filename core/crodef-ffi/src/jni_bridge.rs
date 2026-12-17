@@ -673,3 +673,60 @@ pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeAddShare<'ca
         Ok(envelope_from_result(res))
     })
 }
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeMountDevice<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    device_id: JString<'caller>,
+    opts_json: JString<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |env| {
+        if device_id.is_null() {
+            return Ok(crodef_err_json(&CrodefError::InvalidInput(
+                "device_id must not be null".into(),
+            )));
+        }
+        let id = device_id.try_to_string(env)?;
+        let opts = if opts_json.is_null() {
+            None
+        } else {
+            Some(opts_json.try_to_string(env)?)
+        };
+        let res = CrodefNode::global().and_then(|n| n.mount_device(&id, opts.as_deref()));
+        Ok(envelope_from_result(res))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeUnmountDevice<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+    device_id: JString<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |env| {
+        if device_id.is_null() {
+            return Ok(crodef_err_json(&CrodefError::InvalidInput(
+                "device_id must not be null".into(),
+            )));
+        }
+        let id = device_id.try_to_string(env)?;
+        let res = CrodefNode::global()
+            .and_then(|n| n.unmount_device(&id))
+            .map(|unmounted| serde_json::json!({ "unmounted": unmounted }));
+        Ok(envelope_from_result(res))
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_crodef_app_CrodefNativeBridge_nativeUnmountAll<'caller>(
+    unowned_env: EnvUnowned<'caller>,
+    _class: JClass<'caller>,
+) -> JString<'caller> {
+    jstring_result(unowned_env, |_env| {
+        let res = CrodefNode::global()
+            .and_then(|n| n.unmount_all())
+            .map(|count| serde_json::json!({ "unmounted": count }));
+        Ok(envelope_from_result(res))
+    })
+}
